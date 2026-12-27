@@ -1,0 +1,377 @@
+dialog {
+  padding: 0;
+  max-width: calc(100vw - 26px);
+  width: 500px;
+  max-height: calc(100dvh - 38px);
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--float);
+  overscroll-behavior: contain;
+  overflow: hidden;
+}
+dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: appear 0.15s ease-out;
+}
+dialog.wide {
+  width: 810px;
+}
+dialog::backdrop {
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+}
+.modalTop,
+.modalFooter {
+  flex: none;
+  padding: 15px 22px;
+}
+.modalTop {
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+}
+.modalTop h2 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.modalFooter {
+  border-top: 1px solid var(--line);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 9px;
+  background: var(--bar);
+}
+.modalBody {
+  overflow: auto;
+  padding: 21px 24px;
+  line-height: 1.75;
+  min-height: 0;
+}
+.modalBody h3 {
+  margin: 18px 0 6px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.modalBody p {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 9px 0 14px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.modalBody .errorText,
+.errorText {
+  font-size: 13px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--danger);
+  color: var(--red);
+  margin: 10px 0;
+}
+.hint,
+.command,
+.tableExample {
+  color: var(--muted);
+  background: var(--low);
+  border-radius: 10px;
+  padding: 14px;
+  margin-top: 15px;
+  line-height: 1.8;
+  font-size: 13px;
+}
+.hint {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.hint svg {
+  margin-top: 3px;
+}
+.command,
+.tableExample {
+  overflow: auto;
+  color: var(--copy);
+}
+.divider {
+  height: 1px;
+  background: var(--line);
+  margin: 24px 0;
+}
+.connectModes {
+  display: inline-flex;
+}
+.connectModes button {
+  min-width: 95px;
+}
+.modalBody .inline {
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  gap: 6px;
+  color: var(--muted);
+  margin: 0 0 14px;
+}
+.field:last-child {
+  margin-bottom: 0;
+}
+.field input,
+.field select,
+.importDetail select {
+  color: var(--ink);
+  width: 100%;
+  background: var(--bg);
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  padding: 0 11px;
+  font-size: 14px;
+}
+.field input:focus-visible,
+.field select:focus-visible {
+  outline: 0;
+}
+.inline .field {
+  flex: 1;
+  margin: 0;
+}
+.assetLine {
+  margin: 10px 0;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.assetLine b,
+.assetLine small {
+  display: block;
+  margin-bottom: 3px;
+}
+.assetLine .contentImg {
+  width: 64px;
+  height: 53px;
+  border: 1px solid var(--line);
+  object-fit: contain;
+  margin: 0;
+}
+.dropArea {
+  padding: 36px 8px;
+  gap: 8px;
+  border-radius: 12px;
+  background: var(--low);
+  border: 1px dashed var(--border);
+}
+.dropArea > svg {
+  color: var(--primary);
+  margin-bottom: 7px;
+}
+.dropArea .inline {
+  justify-content: center;
+  margin-top: 12px;
+}
+.importGrid {
+  display: grid;
+  grid-template-columns: 32% minmax(0, 1fr);
+  margin-top: 18px;
+  height: min(55vh, 470px);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  overflow: hidden;
+}
+.importRows {
+  padding: 8px;
+  background: var(--low);
+  border-right: 1px solid var(--line);
+}
+.importRow {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 11px 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.importRow input {
+  margin-top: 4px;
+}
+.importRow:hover {
+  background: var(--hover);
+}
+.importRow.chosen {
+  background: var(--selected);
+}
+.importRow button {
+  flex: 1;
+  text-align: left;
+  display: block;
+}
+.importRow small {
+  display: block;
+  margin-top: 4px;
+}
+.importDetail {
+  padding: 20px;
+}
+.importDetail select {
+  width: auto;
+  height: 32px;
+  font-size: 13px;
+}
+.insetPreview {
+  padding: 15px 0;
+}
+.insetPreview .article {
+  font-size: 14px;
+}
+.insetPreview .article p {
+  color: var(--copy);
+  font-size: inherit;
+}
+.insetPreview .article h1 {
+  font-size: 23px;
+}
+.planRow,
+.job {
+  border-top: 1px solid var(--line);
+  padding-top: 15px;
+  margin: 12px 0;
+}
+.planRow .inline {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  overflow-wrap: anywhere;
+}
+.planRow .inline svg {
+  width: 17px;
+  height: 17px;
+  margin-top: 3px;
+}
+.planRow small {
+  margin-bottom: 7px;
+}
+.agree {
+  padding: 11px;
+  background: var(--warning);
+  border-radius: 8px;
+  color: var(--amber);
+  font-size: 13px;
+  cursor: pointer;
+}
+.record {
+  align-items: flex-start;
+  gap: 18px;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.record small {
+  white-space: nowrap;
+  padding-top: 2px;
+}
+.job:first-child {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+.job .jobRow {
+  display: block;
+  padding: 12px 15px;
+  background: var(--low);
+  border-radius: 9px;
+  margin: 10px 0;
+}
+.jobRow > .inline {
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.jobRow p {
+  margin: 5px 0 0;
+}
+.jobRow .link {
+  margin-top: 7px;
+}
+.toast {
+  position: fixed;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 10px;
+  box-shadow: var(--float);
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 13px;
+  width: max-content;
+  max-width: calc(100vw - 36px);
+  background: var(--ink);
+  color: var(--bg);
+  overflow-wrap: anywhere;
+  z-index: 20;
+}
+.toast.bad {
+  background: var(--danger);
+  color: var(--red);
+  border: 1px solid var(--border);
+}
+.dragCover {
+  position: fixed;
+  inset: 9px;
+  background: var(--tint);
+  border: 2px dashed var(--primary);
+  border-radius: 16px;
+  gap: 12px;
+  pointer-events: none;
+  z-index: 14;
+  opacity: 0.95;
+  color: var(--primary);
+  font-weight: 600;
+}
+@media (max-width: 640px) {
+  .modalBody {
+    padding: 14px;
+  }
+  .modalTop,
+  .modalFooter {
+    padding: 12px 13px;
+  }
+  .modalFooter .btn,
+  .modalBody .btn {
+    padding: 0 10px;
+  }
+  .importGrid {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+  }
+  .importRows {
+    max-height: 160px;
+    flex: none;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .importDetail {
+    padding: 12px;
+    overflow: visible !important;
+  }
+  .modalFooter .meta {
+    flex-basis: 100%;
+  }
+  .modalTop h2 {
+    font-size: 16px;
+  }
+  .modalFooter {
+    justify-content: flex-end;
+  }
+  .dropArea {
+    padding: 25px 10px;
+  }
+  .assetLine .contentImg {
+    width: 50px;
+  }
+}

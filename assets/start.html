@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>稿屿 · 开始使用</title
+  ><link rel="icon" href="extension/icon32.png" />
+  <style>
+    :root {
+      font:
+        16px/1.8 'SF Pro Text',
+        'PingFang SC',
+        sans-serif;
+      background: #f4f7f5;
+      color: #1d2d25;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    main {
+      max-width: 900px;
+      padding: 36px 44px 70px;
+      margin: auto;
+    }
+    header,
+    nav,
+    .row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+    header {
+      margin-bottom: 45px;
+      font-size: 19px;
+    }
+    header small {
+      color: #657269;
+    }
+    img {
+      width: 38px;
+    }
+    h1 {
+      font-size: clamp(28px, 4vw, 40px);
+      letter-spacing: -1px;
+      margin: 0;
+      line-height: 1.35;
+    }
+    p {
+      color: #53655a;
+      margin: 10px 0;
+    }
+    article {
+      margin: 26px 0;
+      background: white;
+      border: 1px solid #dce5df;
+      border-radius: 18px;
+      padding: 8px 30px;
+    }
+    section {
+      padding: 24px 0;
+    }
+    section + section {
+      border-top: 1px solid #dce5df;
+    }
+    h2 {
+      font-size: 19px;
+      margin: 0;
+    }
+    a {
+      color: #006c5b;
+      text-underline-offset: 4px;
+    }
+    label {
+      font-size: 13px;
+      font-weight: 600;
+      color: #006c5b;
+      letter-spacing: 1.3px;
+    }
+    code,
+    pre {
+      background: #e8efeb;
+      color: #143f30;
+      border-radius: 6px;
+      padding: 3px 7px;
+      font:
+        14px/1.8 Menlo,
+        monospace;
+    }
+    pre {
+      overflow: auto;
+      padding: 13px;
+      margin: 14px 0;
+    }
+    button {
+      cursor: pointer;
+      border: 0;
+      border-radius: 8px;
+      background: #006c5b;
+      color: #fff;
+      padding: 11px 18px;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .row {
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 15px;
+      background: #e8efeb;
+      border-radius: 10px;
+      padding: 9px;
+      flex-wrap: wrap;
+    }
+    nav {
+      font-size: 14px;
+      flex-wrap: wrap;
+      gap: 22px;
+    }
+    footer {
+      font-size: 13px;
+      color: #617568;
+      margin-top: 22px;
+    }
+    @media (max-width: 600px) {
+      main {
+        padding: 24px 16px;
+      }
+      article {
+        padding: 4px 17px;
+      }
+      code,
+      pre {
+        font-size: 12px;
+      }
+    }
+  </style>
+  <main>
+    <header><img src="extension/logo.svg" alt="" /><b>稿屿</b><small>Draftlane</small></header>
+    <h1>先把文稿放进你的浏览器</h1>
+    <p>支持文章、帖子和批量导入。编辑和检查都在本地完成。只有主动同步时，文稿才会写入 X 草稿。</p>
+    <p>已装旧版时请保留原扩展目录，更新文件后在 Chrome 扩展页点「重新加载」。不要卸载，以免清除本地稿件。</p>
+    <article>
+      <section>
+        <label>01　加载扩展</label>
+        <h2>打开 Chrome 的扩展管理页</h2>
+        <div class="row"><code>chrome://extensions/</code><button id="copy">复制地址</button></div>
+        <p>
+          将上方地址粘贴到 Chrome 地址栏，打开右上角「开发者模式」。选择「加载已解压的扩展程序」，选旁边的
+          <b>extension</b> 文件夹。保持这个目录的位置不变。
+        </p>
+      </section>
+      <section>
+        <label>02　导入文稿</label>
+        <h2>点击稿屿图标打开侧边栏</h2>
+        <p>
+          在侧边栏的草稿列表中选择「导入」→「选择文件」或「选择文件夹」。直接选择单独提供的
+          <b>examples.zip</b> 可检查两份示例，也可以用自己的 .md、.txt 和图片。ZIP 不用提前解压。
+        </p>
+        <p>右上角「工作台」可打开全页编辑。选择类型后核对原稿和 X 预览。检查项可跳到对应行，再决定哪些文稿进入本地库。</p>
+      </section>
+      <section>
+        <label>03　按需同步</label>
+        <h2>核对目标账号，再写入草稿</h2>
+        <p>
+          在同一 Chrome 资料中登录 X，刷新并保留 X 首页，等待账号菜单出现。点侧边栏右上角 𝕏 的「授权并检测」。看到绿色的 @账号 后选「存到 X 草稿」。已授权时回侧边栏会自动检测。
+        </p>
+        <p>
+          若切到后台，可从顶部查看同步进度。左下角「同步记录」保留每份稿件的结果。帖子显示“待确认”时打开 X 草稿箱，再点原记录的“核对 X 草稿箱”，无需重发。网页接口随 X
+          改版可能失效。本版不设公开发布功能。
+        </p>
+      </section>
+      <section>
+        <label>04　可选</label>
+        <h2>接入 Codex 和其他 Agent</h2>
+        <p>
+          已安装 Node.js 22.18 或更高版本的 Mac，可在 Finder 双击「安装Agent.command」。若希望同时登记到
+          Codex，按脚本提示输入 y。回到扩展，点「Agent」→「开启本机连接」，然后新开 Codex 会话。
+        </p>
+        <p>
+          安装只影响当前系统用户。开启后，同一用户运行的程序可访问本地草稿。Agent 写 X 需在侧边栏另外启用 15
+          分钟授权。可先用这句指令检查。
+        </p>
+        <pre>
+用 draftlane_status 检查连接，再列出本地文章和帖子。
+对选中的稿件做批量预检，不要写入 X。</pre>
+      </section>
+    </article>
+    <nav>
+      <a href="README.md">使用手册</a><a href="docs/Agent.md">Agent 工具列表</a
+      ><a href="docs/调研与实现.md">技术说明</a><a href="docs/验证记录.md">验证范围</a>
+    </nav>
+    <footer>
+      本地资料与 X 草稿分开保存。迁移或卸载前请先导出 ZIP。稿屿是独立工具，与 X Corp. 无隶属关系。
+    </footer>
+  </main>
+  <script>
+    document.querySelector('#copy').onclick = async function () {
+      try {
+        await navigator.clipboard.writeText('chrome://extensions/')
+        this.textContent = '已复制'
+      } catch {
+        const range = document.createRange()
+        range.selectNodeContents(document.querySelector('code'))
+        getSelection().removeAllRanges()
+        getSelection().addRange(range)
+        this.textContent = '请按 ⌘C 复制'
+      }
+    }
+  </script>
+</html>
