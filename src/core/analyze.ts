@@ -296,7 +296,7 @@ export function analyze(raw: Input): Report {
   function parse(
     tokens: Token[],
     start: number,
-    style?: 'quote' | 'ol' | 'ul',
+    style?: 'quote' | 'ol' | 'ul' | 'p',
     depth = 0,
     ord = 1,
     prefix = '',
@@ -328,18 +328,33 @@ export function analyze(raw: Input): Report {
           parse(t.tokens ?? [], line, 'quote', depth + 1)
           break
         case 'list': {
-          if (depth > 0) issue('nested-list', 'warn', '嵌套列表会展平，引用中的列表会按列表显示。', line)
+          if (depth > 0)
+            issue(
+              'nested-list',
+              'warn',
+              '嵌套列表会转成带缩进标记的文本，避免 X 把所有层级渲染成同一级；引用中的列表会保留引用样式。',
+              line,
+            )
           let i = Number(t.start) || 1,
             l = line
           if (article && i !== 1) issue('list-start', 'warn', '有序列表在 X 中可能从 1 开始。', line)
           for (const item of t.items as Tokens.ListItem[]) {
+            const nested = depth > 0
+            const marker = t.ordered ? `${i}. ` : '↳ '
+            const itemPrefix = nested
+              ? '　'.repeat(Math.min(depth, 3)) + marker
+              : item.task
+                ? item.checked
+                  ? '☑ '
+                  : '☐ '
+                : ''
             parse(
               item.tokens,
               l,
-              t.ordered ? 'ol' : 'ul',
+              nested && style === 'quote' ? 'quote' : nested ? 'p' : t.ordered ? 'ol' : 'ul',
               depth + 1,
               i++,
-              item.task ? (item.checked ? '☑ ' : '☐ ') : '',
+              itemPrefix,
             )
             l += item.raw.split('\n').length - 1
           }

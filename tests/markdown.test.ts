@@ -101,6 +101,22 @@ test('Markdown 前置信息、嵌套、任务、下划线、行内代码和不�
     )
   assert.equal(r.blocks.at(-1)?.text, '<script>untrusted()</script>')
 })
+test('文章嵌套列表用缩进标记保留层级，顶层仍使用原生列表区块', () => {
+  const r = analyze({
+    kind: 'article',
+    title: '嵌套清单',
+    source: '- [x] 父项\n  - 子项\n    1. 孙项',
+  })
+  assert.deepEqual(
+    r.blocks.map((b) => [b.type, b.text]),
+    [
+      ['ul', '☑ 父项'],
+      ['p', '　↳ 子项'],
+      ['p', '　　1. 孙项'],
+    ],
+  )
+  assert.match(r.issues.find((i) => i.code === 'nested-list')?.message ?? '', /缩进标记/)
+})
 test('帖子适配保留可读列表、代码、表格、链接与引用', () => {
   const r = analyze({
     kind: 'post',
