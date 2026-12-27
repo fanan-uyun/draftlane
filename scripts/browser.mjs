@@ -292,6 +292,22 @@ try {
   await button(page, '表格').click()
   await button(page, '插入表格').click()
   await page.locator('.preview table').waitFor()
+  const nestedSource =
+    '# 层级测试\n\n- **GNM Shape**\n\n> - **GNM Head**\n> - **GNM Body**\n\n- 清单\n  - [x] 已办\n\n    说明\n  - [ ] 待办\n    - 三级\n      - 四级\n        - 五级'
+  await input.fill(nestedSource)
+  const article = page.locator('.preview .article')
+  await article.getByText('层级测试').waitFor()
+  assert.deepEqual(await article.locator('blockquote strong').allTextContents(), ['GNM Head', 'GNM Body'])
+  assert.deepEqual(await article.locator('p').allTextContents(), [
+    '　↳ ☑ 已办',
+    '　说明',
+    '　↳ ☐ 待办',
+    '　　↳ 三级',
+    '　　　↳ 四级',
+    '　　　　↳ 五级',
+  ])
+  assert.equal(await input.inputValue(), nestedSource)
+  await snapshot(page, 'nested-workbench')
   await input.fill('# 测试保存\n\n段落')
   await input.press('Control+s')
   await page.waitForFunction(() => document.querySelector('.saveMark')?.textContent === '已存本地')

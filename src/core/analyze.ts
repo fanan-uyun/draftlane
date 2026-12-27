@@ -175,18 +175,30 @@ export function analyze(raw: Input): Report {
     )
     return true
   }
-  function paragraph(tokens: Token[], type: Block['type'], line: number, index?: number, prefix = '') {
+  // One item can span several paragraphs, or be split by an inline image.
+  type ListItem = { indent: string; marker: string; started: boolean }
+  function paragraph(tokens: Token[], type: Block['type'], line: number, index?: number, item?: ListItem) {
     let underline = false
-    let runs: Run[] = prefix ? [{ text: prefix }] : []
+    let runs: Run[] = []
     function flush() {
-      const text = runs.map((r) => r.text).join('')
+      let text = runs.map((r) => r.text).join('')
       if (text.trim()) {
         if (blocks.at(-1)?.type === 'caption' && blocks.at(-1)?.text === text) {
           issue('duplicate-caption', 'info', '已合并紧邻图片的重复图注。', line)
         } else {
+          let blockType = type
+          if (item) {
+            const prefix = item.indent + (item.started ? '' : item.marker)
+            if (item.started && (type === 'ul' || type === 'ol')) blockType = 'p'
+            if (prefix) {
+              runs.unshift({ text: prefix })
+              text = prefix + text
+            }
+            item.started = true
+          }
           if (text.length > 2400)
             issue('paragraph', 'warn', '有较长的连续段落，请在窄屏预览中检查可读性。', line)
-          add({ type, text, runs, line, index })
+          add({ type: blockType, text, runs, line, index })
         }
       }
       runs = []
@@ -204,6 +216,9 @@ export function analyze(raw: Input): Report {
       }
       for (const t of tokens) {
         switch (t.type) {
+          case 'checkbox':
+            // Marked puts the checkbox inside the paragraph in loose lists.
+            break
           case 'strong':
           case 'em':
           case 'del':
@@ -238,7 +253,7 @@ export function analyze(raw: Input): Report {
             push('\n')
             break
           case 'image':
-            if (runs.some((r) => r.text.trim()) || tokens.length > 1)
+            if (runs.some((r) => r.text.trim()) || tokens.some((v) => v !== t && v.type !== 'checkbox'))
               issue('inline-image', 'warn', '行内图片会移到独立区块，请核对前后文。', line)
             flush()
             image(t.href, t.title || '', line)
@@ -299,7 +314,7 @@ export function analyze(raw: Input): Report {
     style?: 'quote' | 'ol' | 'ul' | 'p',
     depth = 0,
     ord = 1,
-    prefix = '',
+    listItem?: ListItem,
   ) {
     let line = start
     for (const t of tokens) {
@@ -335,27 +350,33 @@ export function analyze(raw: Input): Report {
               '嵌套列表会转成带缩进标记的文本，避免 X 把所有层级渲染成同一级；引用中的列表会保留引用样式。',
               line,
             )
-          let i = Number(t.start) || 1,
+          let i = t.ordered ? Number(t.start) : 1,
             l = line
-          if (article && i !== 1) issue('list-start', 'warn', '有序列表在 X 中可能从 1 开始。', line)
+          const nested = depth > 0
+          // Bound whitespace on narrow displays. Deeper items carry an explicit level.
+          const indent = '　'.repeat(Math.min(depth, 6))
+          const level = depth > 6 ? 'L' + (depth + 1) + ' ' : ''
+          if (article && !nested && i !== 1)
+            issue('list-start', 'warn', '有序列表在 X 中可能从 1 开始。', line)
           for (const item of t.items as Tokens.ListItem[]) {
-            const nested = depth > 0
-            const marker = t.ordered ? `${i}. ` : '↳ '
-            const itemPrefix = nested
-              ? '　'.repeat(Math.min(depth, 3)) + marker
-              : item.task
-                ? item.checked
-                  ? '☑ '
-                  : '☐ '
-                : ''
+            const task = item.task ? (item.checked ? '☑ ' : '☐ ') : ''
+            const marker = nested ? level + (t.ordered ? `${i}. ` : '↳ ') + task : task
+            const current = { indent, marker, started: false }
+            const first = blocks.length
             parse(
               item.tokens,
               l,
               nested && style === 'quote' ? 'quote' : nested ? 'p' : t.ordered ? 'ol' : 'ul',
               depth + 1,
               i++,
-              itemPrefix,
+              current,
             )
+            // A task consisting solely of media still needs its checked state.
+            if (task && !current.started && blocks[first]?.type === 'image') {
+              const type = style === 'quote' ? 'quote' : 'p'
+              blocks.splice(first, 0, { type, text: indent + task.trim(), line: l })
+              stats[type] = (stats[type] ?? 0) + 1
+            }
             l += item.raw.split('\n').length - 1
           }
           break
@@ -438,7 +459,7 @@ export function analyze(raw: Input): Report {
             style ?? 'p',
             line,
             ord,
-            prefix,
+            listItem,
           )
           break
         }

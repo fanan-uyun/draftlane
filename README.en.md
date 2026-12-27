@@ -22,6 +22,7 @@ Write Markdown in the Chrome side panel, preview it as an X Article or post, and
 
 - Import Markdown articles (`.md`), Markdown posts (`.post.md`), plain posts (`.txt`) or an exported ZIP. Keep local images beside the source or in a subdirectory. A `cover.png` next to the article works as its cover.
 - Articles support headings, lists, quotes, links, code, tables, standalone X post links, and images. Captions become adjacent paragraphs. ALT is not uploaded. Posts use readable text and ordered attachments. The preview approximates X's rendering.
+- Since v1.4.3, nested items use indented arrows or numbers and retain task checkboxes. Only the first text paragraph gets a marker. Images do not create empty bullets. Quoted lists keep their quote styling. From level eight onward, labels such as `L8` limit indentation on narrow screens. These markers appear in the X draft and leave the Markdown source unchanged.
 - **同步成功** means a matching draft was verified by ID or its full content was confirmed in the account's draft list. Matching text alone cannot prove which request created it. **待确认** means the result is uncertain. Check the draft list before trying again.
 - Back up your library as a ZIP before changing profiles. For upgrades, replace the unpacked files in place and reload the extension. Uninstalling can remove local records.
 

@@ -117,6 +117,54 @@ test('文章嵌套列表用缩进标记保留层级，顶层仍使用原生列�
   )
   assert.match(r.issues.find((i) => i.code === 'nested-list')?.message ?? '', /缩进标记/)
 })
+test('引用列表与普通嵌套任务保留勾选、链接、粗体和编号，续段不重复标记', () => {
+  const r = article(
+    '- **GNM Shape**\n\n> - [x] **GNM Head**\n> - [ ] GNM Body\n\n- 父项\n  1. [x] 🌿 [**文档**](https://example.org)\n\n     继续说明\n  2. [ ] 待办',
+  )
+  const { blocks } = (buildPayload(r, []) as ArticlePayload).content_state
+  assert.deepEqual(
+    blocks.map((b) => [b.type, b.text]),
+    [
+      ['unordered-list-item', 'GNM Shape'],
+      ['blockquote', '　↳ ☑ GNM Head'],
+      ['blockquote', '　↳ ☐ GNM Body'],
+      ['unordered-list-item', '父项'],
+      ['unstyled', '　1. ☑ 🌿 文档'],
+      ['unstyled', '　继续说明'],
+      ['unstyled', '　2. ☐ 待办'],
+    ],
+  )
+  assert.ok(!r.issues.some((i) => i.code === 'unsupported'))
+  assert.ok(blocks.every((b) => !Object.hasOwn(b, 'depth')))
+  const linked = blocks[4]
+  assert.equal(linked.inline_style_ranges[0].style, 'Bold')
+  for (const { offset, length } of [linked.inline_style_ranges[0], linked.entity_ranges[0]])
+    assert.equal(linked.text.slice(offset, offset + length), '文档')
+})
+test('图片不生成空箭头，图前后文字共用一次标记，纯图任务保留勾选', () => {
+  const r = article(
+    '- 父项\n  - ![](flow.png "示意图")\n  - 首段![](stack.png)后段\n  - ![[flow.png]]\n  - [x] ![](stack.png)',
+    { assets: sampleArticle.assets },
+  )
+  const { blocks } = (buildPayload(r, ['1', '2', '3', '4']) as ArticlePayload).content_state
+  assert.deepEqual(
+    blocks.map((b) => (b.type === 'atomic' ? '图片' : b.text)),
+    ['父项', '图片', '示意图', '　↳ 首段', '图片', '　后段', '图片', '　☑', '图片'],
+  )
+  assert.deepEqual(r.media, ['flow.png', 'stack.png', 'flow.png', 'stack.png'])
+  const single = article('- 父项\n  - ![](flow.png)', { assets: sampleArticle.assets })
+  assert.ok(!single.issues.some((i) => i.code === 'inline-image'))
+  assert.equal(single.blocks.length, 2)
+})
+test('第五层继续缩进，深层用层级号区分，返回上层时恢复原缩进', () => {
+  const lines = Array.from({ length: 9 }, (_, i) => '  '.repeat(i) + '- 节点')
+  const r = article([...lines, '  - 回到第二层'].join('\n'))
+  const { blocks } = (buildPayload(r, []) as ArticlePayload).content_state
+  for (let i = 1; i < 7; i++) assert.equal(blocks[i].text, '　'.repeat(i) + '↳ 节点')
+  assert.equal(blocks[7].text, '　'.repeat(6) + 'L8 ↳ 节点')
+  assert.equal(blocks[8].text, '　'.repeat(6) + 'L9 ↳ 节点')
+  assert.equal(blocks[9].text, '　↳ 回到第二层')
+})
 test('帖子适配保留可读列表、代码、表格、链接与引用', () => {
   const r = analyze({
     kind: 'post',
