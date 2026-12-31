@@ -160,6 +160,9 @@
 .preview > .scroll {
   flex: 1;
 }
+.previewScroll {
+  overflow-anchor: none;
+}
 .previewPaper {
   padding: 28px clamp(20px, 2.2vw, 46px) 60px;
   margin: auto;
@@ -610,6 +613,13 @@
   }
 }
 @container (max-width:399px) {
+  .app .paneToggle {
+    gap: 16px;
+    padding-left: 12px;
+  }
+  .app .preview > .strip .btn.icon {
+    width: 28px;
+  }
   .app .vline,
   .app .top .theme,
   .app .docName svg {
@@ -678,4 +688,18 @@
   .app .stage {
     --title-height: 45px;
   }
+}
+.missingBar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 8px 16px;
+  color: var(--amber);
+  background: var(--warning);
+  font-size: 13px;
+}
+.broken span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

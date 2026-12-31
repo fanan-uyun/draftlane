@@ -30,20 +30,25 @@ import { analyze } from '../core/analyze.ts'
 import {
   type Input,
   type Draft,
+  type Folder,
   type Summary,
   type Report,
   describe,
+  folderOf,
   isSynced,
   onlyInput,
   ref,
 } from '../core/model.ts'
-import type { Job } from '../core/library.ts'
+import { draftMediaDenied, pastRestriction, type Job } from '../core/library.ts'
 import { makeZip, withDataImages } from '../core/files.ts'
 import type { Context } from '../core/rpc.ts'
 import type { Plan } from '../core/sync.ts'
 import { Access, ImportDialog, Jobs, PlanDialog } from './dialogs.tsx'
+import { missingLinks, uniqueLinks } from '../core/image-links.ts'
+import { RepairImages } from './repair.tsx'
 import { Editor } from './editor.tsx'
 import { Preview } from './preview.tsx'
+import { editorTops } from './scroll.ts'
 import { LibraryPane, Welcome } from './workspace.tsx'
 import {
   rpc,
@@ -62,6 +67,7 @@ import { useConnection, AccountChip } from './connection.tsx'
 import './app.css'
 
 type Popup =
+  | 'repair'
   | 'import'
   | 'agent'
   | 'x'
@@ -69,7 +75,6 @@ type Popup =
   | 'jobs'
   | 'move'
   | 'purge'
-  | 'resolve'
   | 'plan'
   | 'conflict'
   | 'prepare'
@@ -95,6 +100,8 @@ function App() {
     [multi, setMulti] = useState(false)
   const [trash, setTrash] = useState(false),
     [loaded, load] = useState(false)
+  const [folder, setFolder] = useState<Folder>('drafts')
+  const [counts, setCounts] = useState({ drafts: 0, created: 0 })
   const [doc, setDoc] = useState<Draft>(),
     [state, setState] = useState<Context>({ owner: 'workbench', active: false, agent: false })
   const connection = useConnection(setState)
@@ -122,12 +129,12 @@ function App() {
     init = useRef(true),
     request = useRef(0),
     navigation = useRef(0)
-  const active = items.find((i) => i.id === doc?.id)
-  const chosen = multi ? items.filter((h) => selection.has(h.id)) : active ? [active] : []
+  const listed = items.filter((h) => !!h.trashed === trash && (trash || folderOf(h.status) === folder))
+  const chosen = multi ? listed.filter((h) => selection.has(h.id)) : doc ? [doc] : []
   const report = useMemo(() => {
     if (!doc) return
     try {
-      return analyze(doc)
+      return analyze(doc, state.longPosts)
     } catch (e) {
       return {
         layout: {
@@ -148,7 +155,16 @@ function App() {
         postText: '',
       } as Report
     }
-  }, [doc])
+  }, [doc, state.longPosts])
+  const missing = useMemo(() => {
+    if (
+      !doc ||
+      !report?.issues.some((i) => ['missing-image', 'image-source', 'editor-image'].includes(i.code))
+    )
+      return []
+    return missingLinks(doc)
+  }, [doc, report])
+  const missingCount = uniqueLinks(missing).length
   function render(d?: Draft) {
     live.current = d
     setDoc(d)
@@ -160,9 +176,9 @@ function App() {
     void p.catch(notice)
   }
   function close() {
+    preflight.current++
     if (popup === 'prepare') {
       minimized.current = true
-      preflight.current++
     }
     if (popup === 'progress' && progress?.id === jobId && progress.done) setProgress(undefined)
     setResume(false)
@@ -200,6 +216,10 @@ function App() {
           message: h.message,
         })
         setItems((list) => [h, ...list.filter((i) => i.id !== h.id)])
+        if (folderOf(h.status) !== folderOf(snap.status)) {
+          setFolder(folderOf(h.status))
+          batch(false)
+        }
       }
       saveState('saved')
     })()
@@ -236,26 +256,43 @@ function App() {
     const d = await rpc<Draft>('draft.get', { id, includeAssets: true })
     if (serial !== navigation.current || (!force && dirty.current)) return
     update(d)
+    if (navigate && !d.trashed) setFolder(folderOf(d.status))
     setChecks(false)
     if (navigate) setPane('editor')
     showMenu(false)
   }
   async function reload() {
     const n = ++request.current
+    const current = localStorage.getItem('current')
+    const resume = init.current && (!side || localStorage.getItem('side-view') !== 'list')
+    const focusId = live.current?.id ?? (resume ? current : undefined)
     const [list, ctx] = await Promise.all([
-      rpc<{ total: number; items: Summary[] }>('draft.list', { trashed: trash, limit }),
+      rpc<{ total: number; items: Summary[]; counts: Record<Folder, number>; focus?: Summary }>(
+        'draft.list',
+        { trashed: trash, folder: trash ? undefined : folder, limit, focusId },
+      ),
       rpc<Context>('status'),
     ])
     if (n !== request.current) return
     setItems(list.items)
+    setCounts(list.counts)
+    select((prev) => {
+      if (!prev.size) return prev
+      const remaining = new Set(list.items.filter((h) => prev.has(h.id)).map((h) => h.id))
+      return remaining.size === prev.size ? prev : remaining
+    })
     hasMore(list.total > list.items.length && limit < 2000)
     setState(ctx)
     const previous = live.current
     if (!dirty.current && !busy.current) {
-      const h = list.items.find((i) => i.id === previous?.id)
+      // Follow an open editor across a completed sync. Keep bulk management and
+      // the side panel list in their current folder as individual items move out.
+      const follow = !trash && !multi && (resume || !side || pane !== 'list')
+      const focus = follow && list.focus?.id === (previous?.id ?? current) ? list.focus : undefined
+      if (focus && folderOf(focus.status) !== folder) setFolder(folderOf(focus.status))
+      const h = previous && (focus ?? list.items.find((i) => i.id === previous.id))
       if (!h) {
-        const current = localStorage.getItem('current')
-        const target = list.items.find((i) => i.id === current) ?? list.items[0]
+        const target = focus ?? list.items.find((i) => i.id === current) ?? list.items[0]
         if (target) await open(target.id, false)
         else update()
       } else if (
@@ -313,7 +350,7 @@ function App() {
   }, [])
   useEffect(() => {
     run(reload())
-  }, [refresh, trash, limit])
+  }, [refresh, trash, folder, limit])
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === 's') {
@@ -364,6 +401,7 @@ function App() {
           if (document.querySelector('dialog[open]') || conflict.current) return
           await flush()
           if (live.current?.id !== id) await open(id)
+          else if (live.current) setFolder(folderOf(live.current.status))
           setTrash(false)
           batch(false)
           setChecks(false)
@@ -426,14 +464,20 @@ function App() {
     setFiles(files)
     show('import')
   }
-  function toggleTrash() {
+  function switchLibrary(next: Folder | 'trash') {
     run(
       flush().then(() => {
         navigation.current++
+        request.current++
         update()
         batch(false)
-        setTrash((v) => !v)
+        setItems([])
+        setLimit(500)
+        hasMore(false)
+        setTrash(next === 'trash')
+        if (next !== 'trash') setFolder(next)
         setPane('list')
+        increment((i) => i + 1)
       }),
     )
   }
@@ -494,21 +538,46 @@ function App() {
       const result = await rpc<Plan>('sync.plan', { account: state.account, items: ids })
       if (minimized.current || preflight.current !== key) return
       setPlan(result)
-      if (!continuation && result.ready && !result.warnings && result.rows.length === 1 && !multi)
+      if (
+        !continuation &&
+        result.ready &&
+        !result.warnings &&
+        result.rows.length === 1 &&
+        !multi &&
+        live.current?.status !== 'error'
+      )
         await submit(result, false)
       else show('plan')
     } catch (e) {
       if (key === preflight.current) syncFailure(e)
     }
   }
-  async function submit(p: Plan, ackWarnings: boolean) {
+  async function resumeBatch(id: string, mediaId?: string) {
+    const key = ++preflight.current
+    fail('')
+    await flush()
+    if (mediaId) await connection.check(true)
+    if (key !== preflight.current) return
+    const next = mediaId
+      ? await rpc<Plan>('local.planMedia', { job: id, id: mediaId })
+      : await rpc<Plan>('local.planRemaining', { id })
+    if (key !== preflight.current) return
+    setPlan(next)
+    show('plan')
+  }
+  async function submit(p: Plan, ackWarnings: boolean, continueAccepted = false) {
     if (submitting.current) return
     submitting.current = true
     minimized.current = false
     setPhase('正在核对 @' + p.account + ' 并启动同步')
     show('prepare')
     try {
-      const job = await rpc<Job>('sync.run', { account: p.account, token: p.token, ackWarnings })
+      const job = await rpc<Job>('sync.run', {
+        account: p.account,
+        token: p.token,
+        ackWarnings,
+        continueAccepted,
+      })
       if (!job?.id) throw Error('没有收到同步编号，请查看同步记录。')
       batch(false)
       setJobId(job.id)
@@ -530,23 +599,17 @@ function App() {
       const from = lines.slice(0, i).reduce((s, l) => s + l.length + 1, 0)
       t.focus()
       t.setSelectionRange(from, from + lines[i].length)
-      const mirror = document.createElement('div')
-      const css = getComputedStyle(t)
-      mirror.style.cssText =
-        'position:fixed;visibility:hidden;white-space:pre-wrap;overflow-wrap:anywhere;box-sizing:border-box'
-      Object.assign(mirror.style, {
-        font: css.font,
-        lineHeight: css.lineHeight,
-        padding: css.padding,
-        width: t.clientWidth + 'px',
-      })
-      mirror.textContent = t.value.slice(0, from) + '|'
-      document.body.appendChild(mirror)
-      t.scrollTop = Math.max(0, mirror.offsetHeight - 100)
-      mirror.remove()
+      t.scrollTop = Math.max(0, editorTops(t, [i + 1])[0] - 64)
     })
   }
   const syncing = doc?.status === 'queued' || doc?.status === 'sending'
+  const mediaFailed = doc && draftMediaDenied(doc)
+  const oldLimit =
+    doc?.kind === 'post' && doc.status === 'uncertain' && pastRestriction(doc.history) === 344
+  const pageAccount =
+    state.connection?.phase === 'ready' && state.connection.mediaRoute === 'page'
+      ? state.account
+      : undefined
   const locked = !!(doc?.trashed || syncing || doc?.status === 'uncertain' || saved === 'conflict')
   const ready = loaded && doc && report && !doc.trashed === !trash
   const topAction = () => {
@@ -558,16 +621,31 @@ function App() {
           恢复
         </Button>
       )
-    if (doc.status === 'present')
+    if (doc.status === 'present' || doc.status === 'confirmed')
       return (
-        <Button className="primary" onClick={() => openPage('https://x.com/compose/post/unsent/drafts')}>
+        <Button
+          className="primary"
+          onClick={() =>
+            openPage(
+              doc.kind === 'article'
+                ? 'https://x.com/compose/articles'
+                : 'https://x.com/compose/post/unsent/drafts',
+            )
+          }
+        >
           打开 X 草稿箱 <ArrowUpRight />
         </Button>
       )
     if (doc.status === 'uncertain')
       return (
-        <Button className="attention" onClick={() => show('resolve')}>
-          核对上次结果
+        <Button
+          className="attention"
+          onClick={() => {
+            setJobId(doc.job!)
+            show('progress')
+          }}
+        >
+          核对与确认
         </Button>
       )
     if (doc.remote && doc.status === 'local')
@@ -607,6 +685,17 @@ function App() {
         >
           <AlertTriangle />
           检查 {report.errors} 项错误
+        </Button>
+      )
+    if (mediaFailed && saved === 'saved' && doc.job)
+      return pageAccount ? (
+        <Async disabled={multi} className="primary" run={() => resumeBatch(doc.job!, doc.id)}>
+          <RefreshCw />
+          重新检查本稿
+        </Async>
+      ) : (
+        <Button className="primary" onClick={() => show('x')}>
+          检查 X 连接
         </Button>
       )
     return (
@@ -725,10 +814,13 @@ function App() {
       )}
       <div className="desk">
         <LibraryPane
-          items={items}
+          items={listed}
+          folder={folder}
+          counts={counts}
+          chooseFolder={switchLibrary}
           trash={trash}
           current={doc?.id}
-          toggleTrash={toggleTrash}
+          toggleTrash={() => switchLibrary(trash ? folder : 'trash')}
           open={(id) => run(open(id))}
           add={(d) => run(add(d))}
           upload={() => run(importFiles())}
@@ -752,9 +844,10 @@ function App() {
           ) : !ready || !doc || !report ? (
             <Welcome
               trash={trash}
+              folder={folder}
               add={(d) => run(add(d))}
               upload={() => run(importFiles())}
-              back={toggleTrash}
+              back={() => switchLibrary(trash ? folder : 'drafts')}
             />
           ) : (
             <>
@@ -899,10 +992,15 @@ function App() {
                   <Tag status={doc.status} />
                   <span>
                     {doc.remote && '@' + doc.remote.account}
+                    {doc.status === 'confirmed' && '手动确认 · 无编号'}
                     {!isSynced(doc.status) && (
                       <>
                         {doc.remote && ' · '}
-                        {doc.message}
+                        {mediaFailed
+                          ? '图片上传被拒绝（403）· 未建稿'
+                          : oldLimit
+                            ? 'X 写入受限（344）· 请勿重发'
+                            : doc.message}
                       </>
                     )}
                   </span>
@@ -924,15 +1022,51 @@ function App() {
                   版本冲突，点击处理
                 </button>
               )}
+              {missingCount > 0 && !locked && (
+                <div className="missingBar" role="status">
+                  <AlertTriangle size={16} />
+                  <span className="grow">
+                    {missingCount} 张图片
+                    {report.issues.some((i) => i.code === 'editor-image') ? '只有引用' : '待导入'}
+                  </span>
+                  <button className="link" onClick={() => show('repair')}>
+                    补齐图片
+                  </button>
+                </div>
+              )}
               <div className="panels" key={doc.id}>
-                <Editor doc={doc} input={input} r={report} change={change} error={fail} locked={locked} />
-                <Preview doc={doc} r={report} go={go} checks={checks} setChecks={setChecks} />
+                <Editor
+                  doc={doc}
+                  input={input}
+                  r={report}
+                  change={change}
+                  error={fail}
+                  notice={tell}
+                  locked={locked}
+                />
+                <Preview doc={doc} input={input} r={report} go={go} checks={checks} setChecks={setChecks} />
               </div>
             </>
           )}
         </div>
       </div>
-      {popup === 'import' && <ImportDialog initial={files} close={close} done={done} />}
+      {popup === 'repair' && doc && (
+        <RepairImages
+          key={doc.id}
+          doc={doc}
+          links={missing}
+          locked={locked}
+          close={close}
+          apply={(patch, count) => {
+            change(patch)
+            close()
+            tell('已原位补齐 ' + count + ' 张图片')
+          }}
+        />
+      )}
+      {popup === 'import' && (
+        <ImportDialog initial={files} close={close} done={done} longPosts={state.longPosts} />
+      )}
       {(popup === 'x' || popup === 'agent') && (
         <Access
           state={state}
@@ -985,6 +1119,8 @@ function App() {
       {popup === 'progress' && (
         <Jobs
           id={jobId}
+          resume={resumeBatch}
+          pageAccount={pageAccount}
           close={close}
           refresh={refresh}
           all={() => show('jobs')}
@@ -993,6 +1129,7 @@ function App() {
       )}
       {popup === 'jobs' && (
         <Jobs
+          resume={resumeBatch}
           close={close}
           refresh={refresh}
           select={(id) => {
@@ -1002,7 +1139,12 @@ function App() {
         />
       )}
       {popup === 'plan' && plan && (
-        <PlanDialog plan={plan} close={close} run={(ack) => submit(plan, ack)} />
+        <PlanDialog
+          plan={plan}
+          close={close}
+          run={(ack, cont) => submit(plan, ack, cont)}
+          pageAccount={pageAccount}
+        />
       )}
       {popup === 'history' && doc && (
         <Modal title="稿件记录" close={close}>
@@ -1065,49 +1207,6 @@ function App() {
           }
         >
           <p>已暂停自动保存以保护两份内容。可先保存本页为副本，再比较原稿。</p>
-        </Modal>
-      )}
-      {popup === 'resolve' && doc && (
-        <Modal
-          title="核对上次写入"
-          close={close}
-          footer={
-            <Async
-              className="danger"
-              run={async () => {
-                await rpc('local.resolve', { ...ref(doc), confirmed: true })
-                close()
-              }}
-            >
-              已核对 X，确认未建稿
-            </Async>
-          }
-        >
-          <p>请先查验 X 草稿箱。核对只会读取结果，不会重新发送。</p>
-          {doc.kind === 'post' && (
-            <Async
-              className="primary"
-              run={async () => {
-                const h = await rpc('sync.verify', { ...ref(doc), job: doc.job })
-                setJobId(doc.job!)
-                show('progress')
-                if (!isSynced(h.status)) tell(h.message)
-              }}
-            >
-              核对 X 草稿箱
-            </Async>
-          )}
-          <Button
-            onClick={() =>
-              openPage(
-                doc.kind === 'article'
-                  ? 'https://x.com/compose/articles'
-                  : 'https://x.com/compose/post/unsent/drafts',
-              )
-            }
-          >
-            查看草稿箱 <ExternalLink />
-          </Button>
         </Modal>
       )}
       {!popup && (toast || error) && (

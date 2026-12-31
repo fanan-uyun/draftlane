@@ -36,8 +36,8 @@ node agent/draftlane.cjs status
 
 | 工具 | 输入与结果 |
 | --- | --- |
-| `draftlane_status` | 无参数。连接状态 connection.phase、上次检查时间 checked、已核对的目标账号、临时授权截止时间 |
-| `draft_list` | 可选 kind、q、status、trashed、offset、limit。按标题、摘要、标签查找，返回 id 和 version |
+| `draftlane_status` | 无参数。连接状态 connection.phase、来源 connection.via（viewer 会话、navigation 网页、fallback 网页回退）、图片上传方式 connection.mediaRoute（page 同账号网页、background 扩展后台）、会话模式 sessionMode、上次检查时间 checked、已核对的目标账号、临时授权截止时间。Agent 不能打开会话模式或申请 Cookie 权限 |
+| `draft_list` | 可选 folder、kind、q、status、trashed、offset、limit。folder 为 `drafts` 时查草稿库，为 `created` 时查已建稿，省略时跨目录查询。counts 显示两个目录各自的总数，不含回收站 |
 | `draft_get` | id。读取原稿、素材名称、版本和回执，默认不输出图片字节 |
 | `draft_create` | input 和可选 strict、allowDuplicate。创建本地稿件，默认内容相同则跳过 |
 | `draft_import` | items，1 至 40 个 input，可混合类型。strict 为真时遇到错误整批不入库 |
@@ -53,7 +53,7 @@ node agent/draftlane.cjs status
 | `draft_validate_many` | items，每项为 id、version。批量预检，不要求 X 登录 |
 | `sync_plan` | account、items，绑定目标账号和版本并返回准备状态。只有 ready 为真时 token 可用 |
 | `sync_run` | account、token、ackWarnings。警告需要用户知悉并接受才传 true，返回批次 id |
-| `sync_jobs`、`sync_get` | 无参数列出最近 50 批，或用 id 查询单批的每项结果 |
+| `sync_jobs`、`sync_get` | 无参数列出最近 50 批，或用 id 查询单批的每项结果。上传路径见 mediaRoute。blockedCode 记录明确的 226 或 344 拒绝。lastCheck 返回最近一次未匹配的状态和可用的核对条数 checkedCount。未匹配不能作为自动重发依据。canReviewMedia 表示原稿可从扩展单独复检，laterSaved 表示后续同账号批次已核对或手动确认。复检入口只对扩展界面开放，Agent 不得据此自动重发 |
 | `sync_cancel` | id。请求停止后续项目，已发送的请求无法撤回 |
 | `sync_verify` | id、version。已存编号且内容未变化时，重新回读匹配原稿。对待确认的帖子会按完整内容查找。present 表示已找到同文但没有编号，uncertain 表示仍待确认，均不得自动重发 |
 

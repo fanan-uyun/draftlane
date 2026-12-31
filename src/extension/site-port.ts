@@ -1,5 +1,8 @@
-import { type Site, Declined, accountName } from '../core/sync.ts'
+import { type Site, Declined, AcceptedWithoutId, accountName } from '../core/sync.ts'
 import type { Match, PostPayload } from '../core/wire.ts'
+import { browserSession, checkFallback, sessionEnabled, ViewerUnavailable } from './session.ts'
+import { NavigationPending } from './identity.ts'
+import { isRestriction } from '../core/library.ts'
 import { describe } from '../core/model.ts'
 export const origins = ['https://x.com/*', 'https://upload.x.com/*']
 async function candidates() {
@@ -50,7 +53,10 @@ async function message(id: number, method: string, args: object = {}) {
   }
   if (!response?.ok) {
     const reason = response?.reason || '连接 X 时响应异常。'
-    if (response?.declined) throw new Declined(reason)
+    if (response?.pending) throw new NavigationPending(reason)
+    if (response?.declined)
+      throw new Declined(reason, isRestriction(response.code) ? response.code : undefined)
+    if (response?.accepted) throw new AcceptedWithoutId(reason)
     throw new Error(reason)
   }
   return response.result
@@ -71,13 +77,23 @@ async function inspect(tab: chrome.tabs.Tab) {
         injectImmediately: true,
       })
   } catch {
+    if (tab.status === 'loading') throw new NavigationPending('X 页面正在加载。')
     throw new Declined('无法连接 X 页面，请刷新 x.com 并检查扩展的站点权限。')
   }
-  return { id, handle: accountName(await message(id, 'account')) }
+  try {
+    return { id, handle: accountName(await message(id, 'account')) }
+  } catch (e) {
+    if (tab.status === 'loading' && !(e instanceof Declined))
+      throw new NavigationPending('X 页面正在加载。')
+    throw e
+  }
 }
-export async function resolveSession() {
+type Session = { id?: number; handle: string; via: 'viewer' | 'fallback' | 'navigation'; site?: Site }
+async function inspectSession(force: boolean): Promise<Session> {
   const tabs = await candidates()
-  if (!tabs.length) throw new Declined('请在当前 Chrome 中打开并登录 x.com，保持一个 X 标签页。')
+  const enabled = await sessionEnabled()
+  if (!enabled && !tabs.length)
+    throw new Declined('请在安装稿屿的浏览器中登录 x.com，并保留一个 X 标签页。')
   // Prefer the homepage. Editor tabs often omit navigation. Inspect only
   // a bounded number of tabs and never replay a write on another tab.
   const selected = tabs.slice(0, 8)
@@ -86,7 +102,9 @@ export async function resolveSession() {
   const results = await Promise.allSettled(selected.map(inspect))
   const ok = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
   const errors = results.flatMap((r, i) =>
-    r.status === 'rejected' ? [{ reason: describe(r.reason), tab: selected[i] }] : [],
+    r.status === 'rejected'
+      ? [{ reason: describe(r.reason), pending: r.reason instanceof NavigationPending, tab: selected[i] }]
+      : [],
   )
   if (new Set(ok.map((x) => x.handle)).size > 1)
     throw new Declined('X 标签页显示不同账号。请刷新首页并关闭旧账号的标签页，再重新检测。')
@@ -95,18 +113,67 @@ export async function resolveSession() {
       /账号信息不一致|登录或验证页面|缺少 X 的请求防伪信息/.test(e.reason) &&
       (isHome(e.tab) || e.tab.active),
   )
-  if (conflict || !ok.length) throw new Declined((conflict ?? errors[0])?.reason ?? '请先打开 X 首页。')
-  return ok[0]
+  if (conflict) throw new Declined(conflict.reason)
+  if (enabled) {
+    try {
+      const verified = await browserSession(force)
+      if (ok.some((t) => t.handle !== verified.handle))
+        throw new Declined('X 会话与页面账号信息不一致，请刷新旧标签页并重新检测。')
+      return { ...verified, id: ok[0]?.id, via: 'viewer' }
+    } catch (e) {
+      // The read-only operation may rotate. Only a missing endpoint permits
+      // navigation fallback. Never fall back on a rejected or ambiguous identity.
+      if (!(e instanceof ViewerUnavailable) || !ok.length) throw e
+      await checkFallback(ok[0].handle)
+      return { ...ok[0], via: 'fallback' }
+    }
+  }
+  if (!ok.length && errors.every((e) => e.pending)) throw new NavigationPending(errors[0].reason)
+  if (!ok.length) throw new Declined(errors.find((e) => !e.pending)?.reason ?? '请先打开 X 首页。')
+  return { ...ok[0], via: 'navigation' }
 }
-async function writeOrRead(method: string, handle: string, args: object) {
+export async function resolveSession(force = false) {
+  // A tab can finish loading before its navigation mounts. Only repeat the
+  // identity check. Never retry an upload or mutation.
+  try {
+    return await inspectSession(force)
+  } catch (e) {
+    if (!(e instanceof NavigationPending)) throw e
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    return inspectSession(force)
+  }
+}
+// Choose once, before any upload request. A verified page can carry the
+// current browser's first-party X context. Never replay an upload on failure.
+const uploadMedia: Site['upload'] = async (handle, asset, routing) => {
+  const session = await resolveSession()
+  if (session.handle !== accountName(handle)) throw new Declined('当前 X 账号已切换，已停止上传。')
+  if (session.id != null) {
+    if (session.site) await session.site.account()
+    routing?.selected('page')
+    return message(session.id, 'upload', { handle, asset })
+  }
+  if (routing?.requirePage)
+    throw new Declined('同账号的 X 页面已断开，已停止上传。未发起建稿，请保留 X 首页后再检查。')
+  if (!session.site) throw new Declined('没有可用的图片上传连接，请打开 X 首页并核对账号。')
+  routing?.selected('background')
+  return session.site.upload(handle, asset)
+}
+async function writeOrRead<T>(
+  method: string,
+  handle: string,
+  args: object,
+  direct: (site: Site) => Promise<T>,
+): Promise<T> {
   let session
   try {
-    session = await resolveSession()
+    session = await resolveSession(method === 'create' || method === 'cover')
   } catch (e) {
     throw new Declined(describe(e))
   }
   if (session.handle !== accountName(handle)) throw new Declined('当前 X 账号已切换，已停止写入。')
-  return message(session.id, method, { handle, ...args })
+  if (session.site) return direct(session.site)
+  return message(session.id!, method, { handle, ...args })
 }
 // UI-only fallback when the user already has the unsent posts list open.
 // Compare in-place. No other drafts, page text, or cookies leave the X tab.
@@ -150,7 +217,7 @@ async function visibleDraft(handle: string, body: PostPayload): Promise<boolean>
 async function lookup(handle: string, body: PostPayload): Promise<Match> {
   let result: Match
   try {
-    result = await writeOrRead('lookup', handle, { body })
+    result = await writeOrRead('lookup', handle, { body }, (s) => s.lookup!(handle, body))
   } catch (e) {
     result = { state: 'unknown', detail: describe(e) }
   }
@@ -161,9 +228,16 @@ async function lookup(handle: string, body: PostPayload): Promise<Match> {
 }
 export const webSite: Site = {
   lookup,
-  account: async () => (await resolveSession()).handle,
-  upload: (handle, asset) => writeOrRead('upload', handle, { asset }),
-  create: (handle, body) => writeOrRead('create', handle, { body }),
-  cover: (handle, id, media) => writeOrRead('cover', handle, { id, media }),
-  verify: (handle, id, body, media) => writeOrRead('verify', handle, { id, body, media }),
+  account: async (requirePage) => {
+    const session = await resolveSession(true)
+    if (requirePage && session.id == null)
+      throw new Declined('原账号的 X 页面已断开，未开始同步。请打开 X 首页后重新检查。')
+    return session.handle
+  },
+  upload: uploadMedia,
+  create: (handle, body) => writeOrRead('create', handle, { body }, (s) => s.create(handle, body)),
+  cover: (handle, id, media) =>
+    writeOrRead('cover', handle, { id, media }, (s) => s.cover(handle, id, media)),
+  verify: (handle, id, body, media) =>
+    writeOrRead('verify', handle, { id, body, media }, (s) => s.verify(handle, id, body, media)),
 }

@@ -116,6 +116,24 @@ function asId(id: unknown) {
       ? String(id)
       : undefined
 }
+// Only read the draft itself and its known result wrappers. Authors, media and
+// quoted posts can all have valid-looking IDs in the same response.
+const draftResult = (row: any) => row?.draft_tweet_results?.result ?? row?.draft_tweet_result?.result
+function postDraftId(row: any, post?: any) {
+  const result = draftResult(row)
+  const draft = row?.draft_tweet ?? result?.draft_tweet
+  const objects = [draft, result, row]
+  const explicit = [...objects, post]
+    .flatMap((v) => [v?.draft_tweet_id_str, v?.draft_tweet_id, v?.draft_id_str, v?.draft_id])
+    .map(asId)
+    .filter(Boolean)
+  if (explicit.length) return new Set(explicit).size === 1 ? explicit[0] : undefined
+  for (const v of objects) {
+    const id = asId(v?.tweet_id) ?? asId(v?.rest_id) ?? asId(v?.id_str) ?? asId(v?.id)
+    if (id) return id
+  }
+  return post ? asId(post.rest_id) : (asId(row?.tweet_results?.result?.rest_id) ?? asId(row))
+}
 export function createdId(kind: Kind, data: any) {
   if (kind === 'article')
     return asId(data?.articleentity_create_draft?.article_entity_results?.result?.rest_id)
@@ -125,21 +143,7 @@ export function createdId(kind: Kind, data: any) {
     data?.draft_tweet_create ??
     data?.drafttweet_create ??
     data?.createDraftTweet
-  return (
-    asId(x?.draft_tweet_results?.result?.rest_id) ??
-    asId(x?.tweet_results?.result?.rest_id) ??
-    asId(x?.draft_tweet?.rest_id) ??
-    asId(x?.draft_tweet?.id_str) ??
-    asId(x?.draft_tweet_id) ??
-    asId(x?.draft_id) ??
-    asId(x?.tweet_id) ??
-    asId(x?.draft_tweet?.tweet_id) ??
-    asId(x?.draft_tweet?.id) ??
-    asId(x?.rest_id) ??
-    asId(x?.id_str) ??
-    asId(x?.id) ??
-    asId(x)
-  )
+  return postDraftId(x)
 }
 function findById(value: any, id: string, article: boolean, depth = 0): any {
   if (!value || typeof value !== 'object' || depth > 9) return
@@ -235,13 +239,65 @@ export function verifyDraft(data: any, id: string, body: Payload, cover?: string
 
 // Search only draft collections, never arbitrary nested tweets, author IDs or quotes.
 // Only the result for the requested post leaves the isolated X tab.
+export type DraftListFormat = 'viewer.draft_list' | 'viewer.draft_list.response_data'
 export type Match =
   | { state: 'found'; id?: string; source: 'list' | 'page' }
-  | { state: 'missing' | 'multiple' | 'unknown'; detail: string }
+  | {
+      state: 'missing' | 'multiple' | 'unknown'
+      detail: string
+      listRead?: boolean
+      checkedCount?: number
+      listFormat?: DraftListFormat
+    }
+
+// Only the current viewer's draft_list can own this envelope. Never descend
+// into unrelated arrays or take the author or media ID as a draft number.
+function viewerDraftRows(wrapper: unknown) {
+  if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper)) return
+  const fields = Object.entries(wrapper)
+  if (fields.length !== 1) return
+  const [key, items] = fields[0]
+  if (
+    !/^[a-z]{1,32}_data$/.test(key) ||
+    /schedul|quote|retweet|author|suggest|bookmark|deleted|media|repost/.test(key) ||
+    !Array.isArray(items)
+  )
+    return
+  if (
+    !items.every((row) => {
+      const post = row?.tweet_create_request
+      return (
+        asId(row?.rest_id) &&
+        postDraftId(row, post) === asId(row.rest_id) &&
+        typeof post?.status === 'string' &&
+        (post.media_ids == null || Array.isArray(post.media_ids)) &&
+        row.execute_at == null &&
+        post.execute_at == null &&
+        !row.quoted_status &&
+        !row.retweeted_status &&
+        !row.scheduled_tweet_id
+      )
+    })
+  )
+    return
+  return {
+    format:
+      key === 'response_data'
+        ? ('viewer.draft_list.response_data' as const)
+        : ('viewer.draft_list' as const),
+    items: items.map(({ rest_id, tweet_create_request, media_entities }) => ({
+      rest_id,
+      tweet_create_request,
+      media_entities,
+    })),
+  }
+}
 export function matchPost(data: any, body: PostPayload): Match {
   const expected = body.post_tweet_request
   const rows: any[] = []
   let recognized = false
+  let checked = 0
+  let listFormat: DraftListFormat | undefined
   function walk(v: any, inside = false, depth = 0) {
     if (!v || typeof v !== 'object' || depth > 10) return
     if (Array.isArray(v)) {
@@ -250,22 +306,27 @@ export function matchPost(data: any, body: PostPayload): Match {
       return
     }
     if (inside) {
+      const result = draftResult(v) ?? v
+      const draft = result.draft_tweet ?? result
       const post =
         v.post_tweet_request ??
         v.tweet_create_request ??
-        v.draft_tweet?.post_tweet_request ??
-        v.draft_tweet ??
-        v.tweet?.legacy ??
-        v.tweet ??
-        v.legacy ??
-        v
+        draft.post_tweet_request ??
+        draft.tweet_create_request ??
+        draft.tweet?.legacy ??
+        draft.tweet ??
+        draft.legacy ??
+        draft
       const text = post.full_text ?? post.status ?? post.text ?? post.tweet_text
       if (typeof text === 'string') {
         recognized = true
+        checked++
         if (norm(text) !== norm(expected.status)) return
         if (
           post.in_reply_to_status_id ||
           post.in_reply_to_status_id_str ||
+          post.execute_at != null ||
+          v.execute_at != null ||
           post.attachment_url ||
           post.poll ||
           post.card_uri
@@ -277,9 +338,13 @@ export function matchPost(data: any, body: PostPayload): Match {
           post.extended_entities?.media ??
           post.entities?.media ??
           post.media ??
+          draft.media_ids ??
+          draft.media ??
           v.media_ids ??
           v.media ??
+          v.media_entities ??
           []
+        if (Array.isArray(v.media_entities) && v.media_entities.length !== expected.media_ids.length) return
         if (!Array.isArray(media) || media.length !== expected.media_ids.length) return
         if (
           !media.every(
@@ -288,24 +353,23 @@ export function matchPost(data: any, body: PostPayload): Match {
           )
         )
           return
-        const id = asId(
-          v.draft_tweet_id ??
-            v.draft_id ??
-            v.tweet_id ??
-            v.rest_id ??
-            v.id_str ??
-            v.id ??
-            post.draft_tweet_id ??
-            post.rest_id,
-        )
+        const id = postDraftId(v, post)
         rows.push({ id })
         return
       }
     }
     for (const [key, val] of Object.entries(v)) {
       if (/^(?:quoted|retweeted|author|user_results|media|scheduled|suggested)/i.test(key)) continue
+      if (v === data?.viewer && key === 'draft_list') {
+        const direct = viewerDraftRows(val)
+        if (direct) {
+          listFormat = direct.format
+          walk(direct.items, true, depth + 2)
+          continue
+        }
+      }
       const draft =
-        /^(?:viewer_)?(?:draft_?tweets?|tweet_?drafts?|drafts|fetch_?draft_?tweets)(?:_results?|_timeline|_list)?$/i.test(
+        /^(?:viewer_)?(?:draft_?tweets?|tweet_?drafts?|drafts|fetch_?draft_?tweets)(?:_results?|_timeline|_list|_slice|_connection)?$/i.test(
           key,
         )
       if (
@@ -324,7 +388,11 @@ export function matchPost(data: any, body: PostPayload): Match {
   return recognized
     ? {
         state: 'missing',
-        detail: '本次读取的草稿中没有完全匹配的正文和附件。列表可能延迟或不完整，请稍后再查。',
+        checkedCount: checked,
+        listFormat,
+        detail:
+          (checked ? '本次核对了 ' + checked + ' 条草稿，' : '本次读取的草稿中') +
+          '没有完全匹配的正文和附件。列表可能延迟或不完整，请稍后再查。',
       }
     : { state: 'unknown', detail: '无法识别 X 返回的草稿列表，请打开帖子草稿箱后再次核对。' }
 }

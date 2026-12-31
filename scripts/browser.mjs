@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, mkdirSync, rmSync, writeFileSync } from 'nod
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
+import { checkImagePaste } from './paste.mjs'
 process.env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH || resolve('.playwright')
 const { chromium } = await import('playwright')
 const dir = mkdtempSync(join(tmpdir(), 'draftlane-test-')),
@@ -52,6 +53,33 @@ const snapshot = async (p, name) => {
   console.warn('Capture unavailable for ' + name)
 }
 const button = (p, name) => p.getByRole('button', { name, exact: true })
+const editorPane = '.editor textarea'
+const previewPane = '.previewScroll'
+const settle = (p) =>
+  p.evaluate(
+    () =>
+      new Promise((done) => {
+        let frames = 5
+        const tick = () => (--frames ? requestAnimationFrame(tick) : done())
+        requestAnimationFrame(tick)
+      }),
+  )
+const scrollTo = async (p, selector, ratio) => {
+  await p.locator(selector).evaluate((el, r) => {
+    el.scrollTop = r * (el.scrollHeight - el.clientHeight)
+  }, ratio)
+  await settle(p)
+}
+const progress = (p, selector) =>
+  p.locator(selector).evaluate((el) => el.scrollTop / (el.scrollHeight - el.clientHeight))
+async function checkScroll(p) {
+  await scrollTo(p, editorPane, 0.45)
+  assert.ok((await progress(p, previewPane)) > 0.15, 'preview follows editor')
+  await scrollTo(p, previewPane, 1)
+  assert.equal(await progress(p, editorPane), 1, 'preview reaches editor end')
+  await scrollTo(p, editorPane, 0)
+  assert.equal(await progress(p, previewPane), 0, 'editor reaches preview start')
+}
 async function rpc(p, method, params = {}) {
   const packet = await p.evaluate(
     ({ method, params }) => chrome.runtime.sendMessage({ channel: 'draftlane-ui', method, params }),
@@ -102,6 +130,23 @@ try {
     .click()
     .catch(() => {})
   await snapshot(page, 'studio')
+  await checkScroll(page)
+  await button(page, '关闭同步滚动').click()
+  await scrollTo(page, editorPane, 0.5)
+  assert.equal(await progress(page, previewPane), 0)
+  await page.reload()
+  await button(page, '开启同步滚动').waitFor()
+  await scrollTo(page, editorPane, 0.5)
+  assert.equal(await progress(page, previewPane), 0)
+  await button(page, '开启同步滚动').click()
+  await settle(page)
+  assert.ok((await progress(page, previewPane)) > 0.15)
+  await button(page, '窄屏预览').click()
+  await checkScroll(page)
+  await button(page, '桌面预览').click()
+  await button(page, '查看原稿样式').click()
+  await checkScroll(page)
+  await button(page, '切回 X 预览').click()
   await button(page, '连接 X 存草稿').click()
   await button(page, '授权并检测').waitFor()
   assert.equal((await rpc(page, 'status')).connection.phase, 'permission')
@@ -149,6 +194,23 @@ try {
   await page.locator('.postText').waitFor()
   await snapshot(page, 'post')
   const original = await page.locator('textarea').inputValue()
+  const postInput = page.locator('textarea')
+  await postInput.fill(
+    Array.from({ length: 60 }, (_, i) => '第 ' + i + ' 段。' + '海面上的颜色'.repeat(i % 6)).join('\n\n'),
+  )
+  await settle(page)
+  await checkScroll(page)
+  await button(page, 'Markdown').click()
+  await postInput.fill(
+    Array.from(
+      { length: 40 },
+      (_, i) => '## 观察 ' + i + '\n\n- [记录](https://example.com)\n- **海面**',
+    ).join('\n\n'),
+  )
+  await settle(page)
+  await checkScroll(page)
+  await button(page, '纯文本').click()
+  await postInput.fill(original)
   const pickMedia = page.waitForEvent('filechooser')
   await button(page, '本地上传').click()
   await (await pickMedia).setFiles(files[1])
@@ -218,6 +280,25 @@ try {
   await panel.getByRole('button', { name: '预览', exact: true }).click()
   await panel.locator('.article h1').waitFor()
   await snapshot(panel, 'side-preview')
+  await scrollTo(panel, previewPane, 0.48)
+  await button(panel, '编辑').click()
+  await settle(panel)
+  assert.ok((await progress(panel, editorPane)) > 0.15, 'side panel preview → editor')
+  await scrollTo(panel, editorPane, 0.78)
+  await button(panel, '预览').click()
+  await settle(panel)
+  assert.ok((await progress(panel, previewPane)) > 0.55, 'side panel editor → preview')
+  await panel.setViewportSize({ width: 320, height: 750 })
+  await settle(panel)
+  assert.ok(
+    await panel.evaluate(
+      () =>
+        document.querySelector('.paneToggle button:last-of-type').getBoundingClientRect().right <=
+        document.querySelector('.preview .strip .btn').getBoundingClientRect().left,
+    ),
+    'side buttons must not overlap',
+  )
+  await panel.setViewportSize({ width: 380, height: 830 })
   await button(panel, '返回列表').click()
   assert.equal(await panel.locator('.entry').count(), 2)
   await snapshot(panel, 'side-list')
@@ -236,6 +317,7 @@ try {
   await button(page, '新建文章').click()
   await page.waitForFunction(() => document.querySelector('textarea')?.value === '')
   const input = page.locator('textarea')
+  await checkImagePaste(page, snapshot)
   for (const [label, expected] of [
     ['一级标题', '# 文本'],
     ['三级标题', '### 文本'],
@@ -308,6 +390,66 @@ try {
   ])
   assert.equal(await input.inputValue(), nestedSource)
   await snapshot(page, 'nested-workbench')
+  // Wrapped source code occupies much more vertical space than the horizontal code box.
+  const tail = Array.from({ length: 45 }, (_, i) => '第 ' + i + ' 段').join('\n\n')
+  const long = [
+    '# 双向滚动',
+    '',
+    '~~~js',
+    ...Array(15).fill('a'.repeat(192)),
+    '~~~',
+    '',
+    '## 段落标记',
+    '',
+    tail,
+  ].join('\n')
+  await input.fill(long)
+  await page.locator('.article h2').getByText('段落标记').waitFor()
+  await settle(page)
+  const target = await input.evaluate(
+    (el, remaining) => {
+      const css = getComputedStyle(el)
+      const y = el.scrollHeight - parseFloat(css.paddingBottom) - remaining * parseFloat(css.lineHeight)
+      return (y - el.clientHeight * 0.38) / (el.scrollHeight - el.clientHeight)
+    },
+    tail.split('\n').length + 2,
+  )
+  await scrollTo(page, editorPane, target)
+  const headingProgress = await page.locator('.article h2').evaluate((el) => {
+    const pane = el.closest('.previewScroll')
+    const editor = document.querySelector('.editor textarea')
+    const focus = editor.getBoundingClientRect().top + editor.clientHeight * 0.38
+    return (
+      (el.getBoundingClientRect().top - focus + pane.scrollTop) / (pane.scrollHeight - pane.clientHeight)
+    )
+  })
+  assert.ok(Math.abs(headingProgress - target) > 0.12, 'fixture needs non-uniform block heights')
+  assert.ok(
+    Math.abs((await progress(page, previewPane)) - headingProgress) < 0.02,
+    'wrapped code should align to heading',
+  )
+  await snapshot(page, 'linked-scroll')
+  await scrollTo(page, previewPane, 0)
+  await scrollTo(page, previewPane, headingProgress)
+  assert.ok(
+    Math.abs((await progress(page, editorPane)) - target) < 0.02,
+    'heading should align back to source',
+  )
+  const stable = await progress(page, editorPane)
+  await settle(page)
+  assert.equal(await progress(page, editorPane), stable, 'no scroll feedback')
+  await page.getByRole('button', { name: /^导入检查/ }).click()
+  await scrollTo(page, editorPane, 0.8)
+  await button(page, '排版预览').click()
+  await settle(page)
+  assert.ok(
+    (await progress(page, previewPane)) > headingProgress + 0.15,
+    'resume from current editor after checks',
+  )
+  await scrollTo(page, editorPane, 0)
+  console.log(
+    'PASS · bidirectional scroll, side-panel handoff, wrapped code alignment, post modes, preference and checks',
+  )
   await input.fill('# 测试保存\n\n段落')
   await input.press('Control+s')
   await page.waitForFunction(() => document.querySelector('.saveMark')?.textContent === '已存本地')

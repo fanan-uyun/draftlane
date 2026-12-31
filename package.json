@@ -1,6 +1,6 @@
 {
   "name": "draftlane",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -25,6 +25,7 @@
     "marked": "18.4.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "turndown": "7.2.5",
     "twitter-text": "3.1.0",
     "zod": "4.6.7"
   },
@@ -33,6 +34,7 @@
     "@types/node": "24.19.5",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
+    "@types/turndown": "5.0.6",
     "@types/twitter-text": "3.1.10",
     "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.9",

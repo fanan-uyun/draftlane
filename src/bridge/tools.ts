@@ -60,11 +60,12 @@ export const tools: Record<string, Def> = {
       kind: kind.optional(),
       q: z.string().optional(),
       status: z.string().optional(),
+      folder: z.enum(['drafts', 'created']).optional(),
       trashed: z.boolean().optional(),
       limit: z.number().int().min(1).max(200).optional(),
       offset: z.number().int().nonnegative().optional(),
     }),
-    '按类型、状态、关键词或回收站查询本地草稿和版本。',
+    '按目录、类型、状态、关键词或回收站查询本地草稿和版本。folder 选 drafts 查草稿库，created 查已建稿，省略时跨目录查询。',
     true,
   ),
   draft_get: tool(
@@ -169,7 +170,7 @@ export const tools: Record<string, Def> = {
   sync_verify: tool(
     'sync.verify',
     ref,
-    '只读核对原同步记录。有编号时回读正文和附件，待确认帖子可按完整内容查找，不会重发。',
+    '只读核对原同步记录。有编号时回读正文和附件，待确认或已确认但无编号的帖子可按完整内容补查编号，不会重发。',
   ),
 }
 export async function mcp() {

@@ -7,6 +7,8 @@ import {
   CloudUpload,
   Download,
   FileText,
+  FolderOpen,
+  FolderCheck,
   History,
   Inbox,
   MessageSquareText,
@@ -18,11 +20,14 @@ import {
   Undo2,
   X,
 } from 'lucide-react'
-import { type Input, type Summary, type Kind, isSynced } from '../core/model.ts'
+import { type Input, type Summary, type Kind, type Folder, isSynced } from '../core/model.ts'
 import { Async, Button, KindIcon, Tag, when, shortTime, articleSample, postSample } from './common.tsx'
 
 export function LibraryPane({
   items,
+  folder,
+  counts,
+  chooseFolder,
   current,
   trash,
   toggleTrash,
@@ -42,6 +47,9 @@ export function LibraryPane({
   more,
 }: {
   items: Summary[]
+  folder: Folder
+  counts: Record<Folder, number>
+  chooseFolder: (folder: Folder) => void
   current?: string
   trash: boolean
   toggleTrash: () => void
@@ -68,7 +76,10 @@ export function LibraryPane({
     query('')
     filter('all')
     setState('')
-  }, [trash])
+    menu(false)
+  }, [trash, folder])
+  const created = folder === 'created'
+  const backLabel = created ? '返回已建稿' : '返回草稿库'
   const needle = q.toLowerCase().trim()
   const visible = items.filter(
     (h) =>
@@ -131,8 +142,23 @@ export function LibraryPane({
         ) : (
           <Button className="backBtn" onClick={toggleTrash}>
             <Undo2 />
-            返回草稿库
+            {backLabel}
           </Button>
+        )}
+        {!trash && (
+          <div className="folders" role="group" aria-label="草稿目录">
+            {(['drafts', 'created'] as const).map((key) => (
+              <button
+                key={key}
+                aria-pressed={folder === key}
+                onClick={() => key !== folder && chooseFolder(key)}
+              >
+                {key === 'drafts' ? <FolderOpen /> : <FolderCheck />}
+                {key === 'drafts' ? '草稿库' : '已建稿'}
+                <small aria-hidden="true">{counts[key]}</small>
+              </button>
+            ))}
+          </div>
         )}
         <div className="search">
           <Search />
@@ -189,28 +215,48 @@ export function LibraryPane({
               }}
             >
               <option value="">全部状态</option>
-              <option value="local">本地草稿</option>
+              {(!created || trash) && <option value="local">本地草稿</option>}
               <option value="issues">有格式提示</option>
-              <option value="synced">同步成功</option>
-              <option value="saved">已建稿</option>
-              <option value="uncertain">待确认</option>
-              <option value="partial">待核对</option>
-              <option value="error">同步中止</option>
+              {(created || trash) && (
+                <>
+                  <option value="synced">同步成功</option>
+                  <option value="saved">已建稿</option>
+                  <option value="partial">待核对</option>
+                </>
+              )}
+              {(!created || trash) && (
+                <>
+                  <option value="uncertain">待确认</option>
+                  <option value="error">同步中止</option>
+                </>
+              )}
             </select>
           </div>
         )}
       </div>
-      <div className="entries scroll">
+      <div className="entries scroll" key={trash ? 'trash' : folder}>
         {!visible.length && (
           <div className="noRows">
             <Inbox />
-            <b>{items.length ? '没有匹配的草稿' : trash ? '回收站为空' : '本地库还没有草稿'}</b>
+            <b>
+              {items.length
+                ? '没有匹配的草稿'
+                : trash
+                  ? '回收站为空'
+                  : created
+                    ? '还没有已建稿件'
+                    : '草稿库为空'}
+            </b>
             <small>
               {items.length
                 ? '试试其他关键词或类型'
                 : trash
                   ? '删除的本地稿件会出现在这里'
-                  : '新建或导入第一份文稿'}
+                  : created
+                    ? '在 X 建稿后，文章和帖子会自动移到这里'
+                    : counts.created
+                      ? '已保存到 X 的稿件可在「已建稿」中查看'
+                      : '新建或导入第一份文稿'}
             </small>
           </div>
         )}
@@ -271,7 +317,7 @@ export function LibraryPane({
       </div>
       {multi ? (
         <div className="batchBar">
-          {!trash && (
+          {!trash && !created && (
             <Async className="primary" disabled={!count} run={sync}>
               <CloudUpload />
               批量同步 {count || ''}
@@ -301,7 +347,7 @@ export function LibraryPane({
           </button>
           <button className={trash ? 'current' : ''} onClick={toggleTrash}>
             {trash ? <Undo2 /> : <Trash2 />}
-            {trash ? '返回草稿库' : '回收站'}
+            {trash ? backLabel : '回收站'}
           </button>
         </div>
       )}
@@ -312,11 +358,13 @@ export function Welcome({
   add,
   upload,
   trash,
+  folder,
   back,
 }: {
   add: (v: Input) => void
   upload: () => void
   trash: boolean
+  folder: Folder
   back: () => void
 }) {
   return (
@@ -332,16 +380,18 @@ export function Welcome({
             <i />
           </div>
         </div>
-        <h1>{trash ? '本地回收站' : '从一份草稿开始'}</h1>
+        <h1>{trash ? '本地回收站' : folder === 'created' ? '已建稿' : '从一份草稿开始'}</h1>
         <p>
           {trash
             ? '这里的更改不会影响 X 上的草稿。'
-            : '把 Markdown 和图片一起拖进来，先看排版，再存到 X 草稿。'}
+            : folder === 'created'
+              ? '已保存到 X 的文章和帖子会自动归入这里。'
+              : '把 Markdown 和图片一起拖进来，先看排版，再存到 X 草稿。'}
         </p>
-        {trash ? (
+        {trash || folder === 'created' ? (
           <Button onClick={back}>
             <Undo2 />
-            返回草稿库
+            {trash && folder === 'created' ? '返回已建稿' : '返回草稿库'}
           </Button>
         ) : (
           <>

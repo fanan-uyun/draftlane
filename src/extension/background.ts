@@ -1,4 +1,6 @@
 import { Library, openLibrary } from '../core/library.ts'
+import { invalidateViewer, sessionEnabled } from './session.ts'
+import { NavigationPending } from './identity.ts'
 import { Queue } from '../core/sync.ts'
 import { findXTab, origins, resolveSession, visibleProfile, webSite } from './site-port.ts'
 import { HOST, isSynced, describe, ensure, type RequestMsg } from '../core/model.ts'
@@ -11,6 +13,7 @@ const ready = (async () => {
   const lib = new Library(await openLibrary(), notify)
   const queue = new Queue(lib, webSite)
   queue.onProgress = (j) => {
+    if (j.done) longPostDefaults.delete('longPosts:' + j.account)
     const pending = j.items.filter((i) => i.status === 'queued' || i.status === 'sending')
     const verified = j.items.filter((i) => isSynced(i.status)).length
     const total = j.items.length
@@ -39,13 +42,33 @@ const ready = (async () => {
 let native: chrome.runtime.Port | undefined
 let reason = '',
   nativeReady = false
+const longPostDefaults = new Map<string, Promise<boolean>>()
 async function context(owner: Context['owner']): Promise<Context> {
   const c = await chrome.storage.session.get(['account', 'grantUntil', 'connection', 'grantAccount'])
-  const l = await chrome.storage.local.get('agent')
   const connection = c.connection as Connection | undefined
-  if (connection && owner === 'agent') delete connection.pageHint
+  const preferenceAccount = c.account || (connection?.phase === 'waiting' ? connection.previous : undefined)
+  const key = 'longPosts:' + preferenceAccount
+  const l = await chrome.storage.local.get(['agent', key])
+  let longPosts = false
+  if (preferenceAccount) {
+    if (typeof l[key] === 'boolean') longPosts = l[key]
+    else {
+      if (!longPostDefaults.has(key))
+        longPostDefaults.set(
+          key,
+          ready.then(({ lib }) => lib.hasLongPostHistory(String(preferenceAccount))),
+        )
+      longPosts = await longPostDefaults.get(key)!
+    }
+  }
+  if (connection && owner === 'agent') {
+    delete connection.pageHint
+    delete connection.previous
+  }
   return {
     owner,
+    longPosts,
+    sessionMode: await sessionEnabled(),
     connection,
     active: !!native && nativeReady,
     agent: l.agent === true,
@@ -111,7 +134,7 @@ function connect() {
     if (port === native) {
       native = undefined
       reason = error
-        ? '未找到本机桥接器或已被其他 Chrome 资料占用。完成安装后点重新连接。'
+        ? '未找到本机桥接器或已被其他浏览器资料占用。完成安装后点重新连接。'
         : '本机桥接器已断开。'
       void chrome.storage.session.remove('grantUntil').then(notify)
     }
@@ -125,7 +148,23 @@ let currentTab: number | undefined
 async function saveConnection(epoch: number, connection: Connection, account?: string) {
   const old = await context('workbench')
   if (epoch !== generation) return
-  const revoke = !account || old.account !== account
+  // A missing navigation never authorizes a write. Keep the original grant
+  // dormant for at most 30s, only for the same re-verified handle. Its
+  // expiration is never extended, including across service worker restarts.
+  const waiting = old.connection?.phase === 'waiting' ? old.connection : undefined
+  const previous = old.account ?? waiting?.previous
+  const since = waiting?.waitingSince ?? Date.now()
+  if (connection.phase === 'waiting') {
+    connection.waitingSince = since
+    connection.previous = previous
+  }
+  const target = connection.phase === 'waiting' ? previous : account
+  const revoke =
+    !target ||
+    previous !== target ||
+    Date.now() - since >= 30000 ||
+    (!!connection.pageHint && connection.pageHint.toLowerCase() !== previous)
+
   await chrome.storage.session.set({
     account: account ?? null,
     connection,
@@ -144,21 +183,46 @@ async function checkConnection(epoch: number, force: boolean) {
   }
   const tab = await findXTab()
   if (epoch !== generation) return
+  const sameTab = currentTab === tab?.id
   currentTab = tab?.id
-  if (!tab) return saveConnection(epoch, { phase: 'missing', checked: Date.now() })
+  if (!tab && !(await sessionEnabled()))
+    return saveConnection(epoch, { phase: 'missing', checked: Date.now() })
   const old = (await context('workbench')).connection
-  if (!force && old && old.phase === 'ready' && Date.now() - old.checked < 300) return
+  // Opening a matching tab can happen immediately after a background-only
+  // check. Never reuse the previous media route across that transition.
+  if (
+    !force &&
+    sameTab &&
+    old?.phase === 'ready' &&
+    (old.mediaRoute === 'page') === !!tab &&
+    Date.now() - old.checked < 300
+  )
+    return
   try {
-    const session = await resolveSession()
+    const session = await resolveSession(force)
     if (epoch !== generation) return
     currentTab = session.id
-    await saveConnection(epoch, { phase: 'ready', checked: Date.now() }, session.handle)
+    await saveConnection(
+      epoch,
+      {
+        phase: 'ready',
+        via: session.via,
+        mediaRoute: session.id != null ? 'page' : 'background',
+        checked: Date.now(),
+      },
+      session.handle,
+    )
   } catch (e) {
     const pageHint =
-      tab.id != null && epoch === generation
+      tab?.id != null && epoch === generation
         ? await visibleProfile(tab.id).catch(() => undefined)
         : undefined
-    await saveConnection(epoch, { phase: 'failed', checked: Date.now(), detail: describe(e), pageHint })
+    await saveConnection(epoch, {
+      phase: e instanceof NavigationPending ? 'waiting' : 'failed',
+      checked: Date.now(),
+      detail: describe(e),
+      pageHint,
+    })
   }
 }
 function probe(force = false) {
@@ -169,8 +233,64 @@ function probe(force = false) {
   })
   return probing
 }
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+let lastRecovery = 0
+function stopSession() {
+  clearTimeout(refreshTimer)
+  invalidateViewer()
+  generation++
+  probing = undefined
+}
+async function sessionChanged() {
+  if (!(await sessionEnabled())) return
+  stopSession()
+  const epoch = generation
+  await saveConnection(epoch, {
+    phase: 'failed',
+    checked: Date.now(),
+    detail: '浏览器会话发生变化，正在重新核对 X 账号。',
+  })
+  if (epoch !== generation) return
+  // Coalesce cookie rotation and bound automatic probes when a server
+  // changes the guard as part of a read-only response.
+  refreshTimer = setTimeout(
+    () => {
+      if (epoch !== generation) return
+      lastRecovery = Date.now()
+      void probe(true).catch(() => {})
+    },
+    Math.max(500, lastRecovery + 5000 - Date.now()),
+  )
+}
+function cookieChanged({ cookie }: chrome.cookies.CookieChangeInfo) {
+  if (
+    cookie.partitionKey ||
+    !['x.com', '.x.com'].includes(cookie.domain) ||
+    !['twid', 'ct0'].includes(cookie.name)
+  )
+    return
+  invalidateViewer()
+  void sessionChanged().catch(() => {})
+}
+function watchSession() {
+  const events = chrome.cookies?.onChanged
+  if (events && !events.hasListener(cookieChanged)) events.addListener(cookieChanged)
+}
+watchSession()
+chrome.permissions.onAdded.addListener((p) => {
+  if (p.permissions?.includes('cookies')) watchSession()
+})
 chrome.permissions.onRemoved.addListener((p) => {
-  if (p.origins?.some((o) => origins.includes(o))) void forgetConnection()
+  const hosts = p.origins?.some((o) => origins.includes(o))
+  if (!hosts && !p.permissions?.includes('cookies')) return
+  stopSession()
+  void chrome.storage.local
+    .remove('sessionMode')
+    .then(async () => {
+      await forgetConnection()
+      if (!hosts) await probe(true)
+    })
+    .catch(() => {})
 })
 function lostTab(id: number) {
   if (id !== currentTab) return
@@ -180,15 +300,43 @@ function lostTab(id: number) {
   void probe(true)
 }
 chrome.tabs.onRemoved.addListener(lostTab)
-chrome.tabs.onUpdated.addListener((id, change) => {
+// Also recover when the side panel has closed. A page signal can only
+// request a read-only recheck, never set identity or grant permissions.
+async function recheckNavigation() {
+  if (probing) await probing
+  const { connection } = await chrome.storage.session.get('connection')
+  const current = connection as Connection | undefined
+  if (current?.phase === 'waiting') await probe(true)
+  else if (current?.via === 'viewer' && current.mediaRoute === 'background') await probe(false)
+}
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  if (change.status === 'complete' && tab.url?.startsWith('https://x.com/'))
+    void recheckNavigation().catch(() => {})
   if (change.discarded || (change.url && !change.url.startsWith('https://x.com/'))) lostTab(id)
 })
 async function preferences(m: RequestMsg) {
   const p = m.params ?? {}
   if (m.method === 'ui.connect' || m.method === 'ui.probe') {
+    // A manual check must observe the tab that was open at the time of the
+    // click, even if a navigation event already started an older probe.
+    if (m.method === 'ui.connect' && probing) await probing
     await probe(m.method === 'ui.connect')
     return context('workbench')
+  } else if (m.method === 'ui.sessionMode') {
+    ensure(typeof p.enabled === 'boolean', '会话设置无效。')
+    if (p.enabled)
+      ensure(
+        await chrome.permissions.contains({ permissions: ['cookies'], origins }),
+        '请先允许 X 站点和可选 Cookie 权限。',
+      )
+    stopSession()
+    await chrome.storage.local.set({ sessionMode: p.enabled })
+    await chrome.storage.session.remove(['grantUntil', 'grantAccount'])
+    if (p.enabled) watchSession()
+    await probe(true)
   } else if (m.method === 'ui.disconnect') {
+    stopSession()
+    await chrome.storage.local.remove('sessionMode')
     await forgetConnection()
   } else if (m.method === 'ui.agent') {
     const on = p.enabled === true
@@ -201,6 +349,10 @@ async function preferences(m: RequestMsg) {
       reason = ''
       old?.disconnect()
     }
+  } else if (m.method === 'ui.longPosts') {
+    const c = await context('workbench')
+    ensure(c.account && c.account === p.account && typeof p.enabled === 'boolean', '请先核对当前 X 账号。')
+    await chrome.storage.local.set({ ['longPosts:' + c.account]: p.enabled })
   } else if (m.method === 'ui.grant') {
     const c = await context('workbench')
     if (p.enabled) {
@@ -216,6 +368,19 @@ async function preferences(m: RequestMsg) {
   return context('workbench')
 }
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (
+    sender.id === chrome.runtime.id &&
+    sender.tab &&
+    sender.frameId === 0 &&
+    sender.url?.startsWith('https://x.com/') &&
+    m?.channel === 'draftlane-nav-ready'
+  ) {
+    void recheckNavigation().then(
+      () => reply(true),
+      () => reply(false),
+    )
+    return true
+  }
   if (
     sender.id !== chrome.runtime.id ||
     !sender.url?.startsWith(chrome.runtime.getURL('')) ||

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   ChevronRight,
   CheckCircle2,
@@ -6,12 +6,14 @@ import {
   ExternalLink,
   ImageOff,
   Link2,
+  Unlink2,
   Monitor,
   Smartphone,
   BookOpenText,
 } from 'lucide-react'
 import { type Block, type Input, type Run, type Report, webLink } from '../core/model.ts'
 import { Button, CheckList } from './common.tsx'
+import { useScrollSync } from './scroll.ts'
 
 function Rich({ runs, original }: { runs: Run[]; original?: boolean }) {
   return runs.map((r, i) => {
@@ -30,20 +32,30 @@ function Rich({ runs, original }: { runs: Run[]; original?: boolean }) {
     )
   })
 }
-export function Picture({ doc, path, cover = false }: { doc: Input; path: string; cover?: boolean }) {
+export function Picture({
+  doc,
+  path,
+  cover = false,
+  label,
+}: {
+  doc: Input
+  path: string
+  cover?: boolean
+  label?: string
+}) {
   const url = doc.assets?.find((a) => a.path === path)?.data
   const [failed, set] = useState('')
   if (!url || url === failed || !/^data:image\/(png|jpeg|webp);base64,/.test(url))
     return (
       <div className="broken">
-        <ImageOff /> {path || '请替换图片'}
+        <ImageOff /> <span>{label || path || '图片'} · 待补图</span>
       </div>
     )
   return (
     <img
       className={cover ? 'heroImg' : 'contentImg'}
       src={url}
-      alt={cover ? '封面预览' : path}
+      alt={cover ? '封面预览' : label || path}
       onError={() => set(url)}
     />
   )
@@ -116,7 +128,7 @@ function ArticleBlock({ b, doc, original }: { b: Block; doc: Input; original?: b
         </div>
       )
     case 'image':
-      return <Picture path={b.asset!} doc={doc} />
+      return <Picture path={b.asset!} doc={doc} label={b.imageName} />
     case 'caption':
       return <p className="caption">{content}</p>
     case 'tweet':
@@ -148,22 +160,27 @@ export function PreviewBody({ doc, r, original = false }: { doc: Input; r: Repor
         <span>在编辑区输入后，这里会随之更新。</span>
       </div>
     )
-  if (doc.kind === 'post' && !original)
+  if (doc.kind === 'post' && !original) {
+    const images = r.blocks.filter((b) => b.type === 'image')
     return (
       <div className="postBox">
         <div className="postLabel">
-          帖子正文 <span>{r.weight} / 280</span>
+          帖子正文{' '}
+          <span>
+            {r.weight} / {r.postLimit ?? 280}
+          </span>
         </div>
         <div className="postText">{r.postText}</div>
         {r.media.length > 0 && (
           <div className={'gallery n' + r.media.length}>
             {r.media.map((p, i) => (
-              <Picture path={p} doc={doc} key={i} />
+              <Picture path={p} doc={doc} label={images[i]?.imageName} key={i} />
             ))}
           </div>
         )}
       </div>
     )
+  }
   return (
     <div className="article">
       {r.cover && <Picture path={r.cover} doc={doc} cover />}
@@ -243,7 +260,9 @@ export function Checks({
       {r.kind === 'post' ? (
         <div className="metric">
           <span>X 加权长度</span>
-          <b>{r.weight} / 280</b>
+          <b>
+            {r.weight} / {r.postLimit ?? 280}
+          </b>
         </div>
       ) : (
         <div className="metric">
@@ -265,7 +284,7 @@ export function Checks({
             .map((b, i) => (
               <button className="assetJump" key={i} disabled={!go} onClick={() => go?.(b.line)}>
                 <span>
-                  {i + 1}. {b.asset || '缺失图片'}
+                  {i + 1}. {b.asset || b.imageName || '缺失图片'}
                 </span>
                 {go && <ChevronRight />}
               </button>
@@ -278,12 +297,14 @@ export function Checks({
 }
 export function Preview({
   doc,
+  input,
   r,
   go,
   checks,
   setChecks,
 }: {
   doc: Input
+  input: RefObject<HTMLTextAreaElement | null>
   r: Report
   go: (n: number) => void
   checks: boolean
@@ -293,6 +314,7 @@ export function Preview({
   const [narrow, setNarrow] = useState(false)
   const [overflow, setOverflow] = useState(0)
   const wrap = useRef<HTMLDivElement>(null)
+  const [linked, toggle] = useScrollSync(input, wrap, r, original, narrow)
   useEffect(() => {
     if (!wrap.current) return
     const observer = new ResizeObserver(() => {
@@ -317,6 +339,15 @@ export function Preview({
           </button>
         </div>
         <div className="grow" />
+        <Button
+          className={'icon ' + (linked ? 'active' : '')}
+          title={linked ? '关闭同步滚动' : '开启同步滚动'}
+          aria-pressed={linked}
+          disabled={checks}
+          onClick={toggle}
+        >
+          {linked ? <Link2 /> : <Unlink2 />}
+        </Button>
         <Button
           title={original ? '切回 X 预览' : '查看原稿样式'}
           className={'icon ' + (original ? 'active' : '')}
@@ -356,7 +387,9 @@ export function Preview({
           )}
           <div className="grow" />
           {doc.kind === 'post' ? (
-            <span className={r.weight > 280 ? 'warn' : ''}>{r.weight} / 280</span>
+            <span className={r.weight > (r.postLimit ?? 280) ? 'warn' : ''}>
+              {r.weight} / {r.postLimit ?? 280}
+            </span>
           ) : (
             <span>{r.blocks.length} 个区块</span>
           )}

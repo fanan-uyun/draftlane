@@ -2,18 +2,32 @@ import pkg from '../../package.json' with { type: 'json' }
 import { Library, checkRefs, reportInfo, checkMedia } from './library.ts'
 import { analyze } from './analyze.ts'
 import { Queue } from './sync.ts'
-import { onlyInput, ensure, describe, type RequestMsg, type ResponseMsg } from './model.ts'
+import {
+  onlyInput,
+  ensure,
+  describe,
+  isSynced,
+  type Summary,
+  type RequestMsg,
+  type ResponseMsg,
+} from './model.ts'
 
 export type Connection = {
-  phase: 'permission' | 'missing' | 'failed' | 'ready'
+  phase: 'permission' | 'missing' | 'failed' | 'waiting' | 'ready'
   checked: number
   detail?: string
+  via?: 'viewer' | 'fallback' | 'navigation'
+  mediaRoute?: 'page' | 'background'
   pageHint?: string
+  previous?: string
+  waitingSince?: number
 }
 export type Context = {
   connection?: Connection
   owner: 'agent' | 'workbench'
   account?: string
+  longPosts?: boolean
+  sessionMode?: boolean
   grantUntil?: number
   agent: boolean
   active: boolean
@@ -30,6 +44,27 @@ export async function execute(lib: Library, queue: Queue, request: RequestMsg, c
       ensure((ctx.grantUntil ?? 0) > Date.now(), '请先在稿屿侧边栏为当前账号开启 15 分钟 Agent 写入授权。')
     return ctx.account!
   }
+  // Keep stored headers account-neutral. Only adapt the returned view.
+  function header(h: Summary) {
+    if (ctx.longPosts && h.kind === 'post' && h.weight > 280 && h.weight <= 25000)
+      return { ...h, warnings: Math.max(0, h.warnings - 1) }
+    return h
+  }
+  function headers<T extends { items: Summary[] }>(result: T) {
+    return { ...result, items: result.items.map(header) }
+  }
+  function imported(result: Awaited<ReturnType<Library['import']>>) {
+    if (!ctx.longPosts) return result
+    for (const row of result.items) {
+      row.draft = header(row.draft)
+      const check = row.check
+      if (check.issues.some((i) => i.code === 'long-post')) {
+        check.issues = check.issues.filter((i) => i.code !== 'long-post')
+        check.warnings--
+      }
+    }
+    return result
+  }
   switch (request.method) {
     case 'status':
       return {
@@ -39,24 +74,26 @@ export async function execute(lib: Library, queue: Queue, request: RequestMsg, c
         publishing: false,
       }
     case 'draft.list':
-      return lib.list(p)
+      return headers(await lib.list(p))
     case 'draft.get':
       return lib.read(p.id, p.includeAssets === true)
     case 'draft.create':
-      return (
-        await lib.import([p.input], {
+    case 'draft.import': {
+      const single = request.method === 'draft.create'
+      const result = imported(
+        await lib.import(single ? [p.input] : p.items, {
           allowDuplicate: p.allowDuplicate === true,
           strict: p.strict === true,
-        })
-      ).items[0]
-    case 'draft.import':
-      return lib.import(p.items, { allowDuplicate: p.allowDuplicate === true, strict: p.strict === true })
+        }),
+      )
+      return single ? result.items[0] : result
+    }
     case 'draft.validate_many': {
       checkRefs(p.items)
       const results = []
       for (const pair of p.items) {
         const d = await lib.load(pair, true),
-          r = analyze(d)
+          r = analyze(d, ctx.longPosts)
         await checkMedia(d, r)
         results.push({ id: d.id, version: d.version, ...reportInfo(r) })
       }
@@ -73,49 +110,81 @@ export async function execute(lib: Library, queue: Queue, request: RequestMsg, c
         '只能移除已存在且未被引用的图片。',
       )
       const assets = d.assets?.filter((a) => !p.paths.includes(a.path))
-      return (await lib.update([{ id: d.id, version: d.version, patch: { assets } }])).items[0]
+      return headers(await lib.update([{ id: d.id, version: d.version, patch: { assets } }])).items[0]
     }
     case 'draft.update':
-      return (await lib.update([{ id: p.id, version: p.version, patch: p.patch }])).items[0]
+      return headers(await lib.update([{ id: p.id, version: p.version, patch: p.patch }])).items[0]
     case 'draft.update_many':
-      return lib.update(p.items)
+      return headers(await lib.update(p.items))
     case 'draft.duplicate': {
       const d = await lib.load({ id: p.id, version: p.version })
       ensure(!d.trashed, '请先恢复该稿件')
-      return (await lib.import([onlyInput(d)], { allowDuplicate: true })).items[0]
+      return imported(await lib.import([onlyInput(d)], { allowDuplicate: true })).items[0]
     }
     case 'draft.delete':
-      return lib.move(p.items, true)
+      return headers(await lib.move(p.items, true))
     case 'draft.restore':
-      return lib.move(p.items, false)
+      return headers(await lib.move(p.items, false))
     case 'draft.validate':
-      return lib.check({ id: p.id, input: p.input })
+      return lib.check({ id: p.id, input: p.input }, ctx.longPosts)
     case 'draft.preview':
-      return lib.check({ id: p.id, input: p.input, full: true })
+      return lib.check({ id: p.id, input: p.input, full: true }, ctx.longPosts)
     case 'sync.plan': {
       ensure(
         ctx.account && ctx.account === String(p.account).replace(/^@/, '').toLowerCase(),
         '请先在稿屿侧边栏连接目标 X 账号。',
       )
-      return queue.plan(p.items, p.account, ctx.owner)
+      return queue.plan(p.items, p.account, ctx.owner, ctx.longPosts)
     }
     case 'sync.run': {
       const account = authorized()
       ensure(account === String(p.account).replace(/^@/, '').toLowerCase(), '账号已更改，请重做检查。')
-      return queue.start({ token: p.token, account, ackWarnings: p.ackWarnings === true }, ctx.owner)
+      return queue.start(
+        {
+          token: p.token,
+          account,
+          ackWarnings: p.ackWarnings === true,
+          continueAccepted: local && p.continueAccepted === true,
+        },
+        ctx.owner,
+      )
     }
+    case 'local.planRemaining':
+      if (local) {
+        ensure(ctx.account, '请先连接原批次的 X 账号。')
+        return queue.planRemaining(p.id, ctx.account, ctx.longPosts)
+      }
+      break
+    case 'local.planMedia':
+      if (local) {
+        ensure(
+          ctx.account && ctx.connection?.phase === 'ready' && ctx.connection.mediaRoute === 'page',
+          '请保留原账号的 X 首页，在连接设置中重新检测后再检查本稿。',
+        )
+        return queue.planMedia(p.job, p.id, ctx.account, ctx.longPosts)
+      }
+      break
     case 'sync.jobs':
-      return queue.jobs()
-    case 'sync.get':
-      return queue.job(p.id)
+      return Promise.all(
+        (await queue.jobs()).map((j) => queue.forDisplay(j, !!ctx.longPosts && j.account === ctx.account)),
+      )
+    case 'sync.get': {
+      const j = await queue.job(p.id)
+      return queue.forDisplay(j, !!ctx.longPosts && j.account === ctx.account)
+    }
     case 'sync.cancel':
       return queue.cancel(p.id)
     case 'sync.verify': {
       const d = await lib.get(p.id)
       ensure(!p.job || p.job === d.job, '该记录已被较新的同步取代。')
-      if (d.status === 'uncertain' && d.job && ctx.account && d.kind === 'post') {
-        ensure(d.version === p.version, '版本已变化')
-        return queue.recheck(d.id, d.job, ctx.account)
+      if (
+        !d.remote &&
+        (d.status === 'uncertain' || isSynced(d.status)) &&
+        d.job &&
+        ctx.account &&
+        d.kind === 'post'
+      ) {
+        return queue.recheck({ id: d.id, version: p.version }, d.job, ctx.account)
       }
       ensure(d.remote?.account && d.remote.account === ctx.account, '请连接草稿对应账号。')
       return queue.verify({ id: p.id, version: p.version })
@@ -123,8 +192,14 @@ export async function execute(lib: Library, queue: Queue, request: RequestMsg, c
     case 'local.purge':
       if (local && p.confirmed === true) return lib.purge(p.items)
       break
+    case 'local.recoveryText':
+      if (local) return queue.recoveryText(p.id, p.job)
+      break
     case 'local.resolve':
-      if (local) return queue.resolve({ id: p.id, version: p.version }, p.confirmed)
+      if (local && p.confirmed === true) {
+        ensure(!ctx.account || ctx.account === p.account, '当前 X 账号与原记录不同，请先切回原账号。')
+        return queue.resolve({ id: p.id, version: p.version }, p.job, p.account, p.outcome)
+      }
       break
   }
   throw new Error('此操作不可用。只允许本地稿件管理和 X 草稿同步。')

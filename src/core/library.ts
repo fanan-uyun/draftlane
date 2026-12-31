@@ -1,9 +1,12 @@
 import { openDB, type IDBPDatabase, type DBSchema } from 'idb'
 import { analyze } from './analyze.ts'
-import { buildPayload } from './wire.ts'
+import { buildPayload, type DraftListFormat } from './wire.ts'
 import {
   type Input,
   type Draft,
+  type Folder,
+  folderOf,
+  isSynced,
   type Summary,
   type Report,
   type Ref,
@@ -18,17 +21,39 @@ import {
   bytesOf,
 } from './model.ts'
 
+export type Restriction = 226 | 344
+export const isRestriction = (value: unknown): value is Restriction => value === 226 || value === 344
+// Old jobs retained the code in a fixed diagnostic, not the response shape.
+// This is for display only. It never clears a pending receipt.
+export function pastRestriction(notes: { detail: string }[]): Restriction | undefined {
+  for (const { detail } of notes) {
+    if (detail === '等待写入 X 草稿') break
+    const match = /^X 返回(?:协议错误 (226|344)。|错误 (226|344) 和部分结果)/.exec(detail)
+    if (match) return Number(match[1] ?? match[2]) as Restriction
+  }
+}
 export type Job = {
   id: string
   created: number
   done?: number
   account: string
   cancelled?: boolean
+  remaining?: number
   items: {
     id: string
     name: string
     status: Status
     detail: string
+    syncHash?: string
+    skipped?: boolean
+    sourceHash?: string
+    blockedCode?: Restriction
+    mediaRoute?: 'page' | 'background'
+    listFormat?: DraftListFormat
+    lastCheck?: { state: 'missing' | 'multiple' | 'unknown'; checkedCount?: number; at: number }
+    // Computed for display. Historical jobs retain their original outcome.
+    canReviewMedia?: boolean
+    laterSaved?: 'confirmed' | 'verified'
     sentMedia?: string[]
     kind?: Input['kind']
     steps?: { at: number; detail: string; status: Status }[]
@@ -43,6 +68,48 @@ type DB = {
   receipts: { key: string; value: { draft: string; at: number; remote?: Receipt } }
 }
 interface Schema extends DBSchema, DB {}
+// Earlier jobs recorded only the sequence of steps. Absence of a receipt
+// alone is never evidence that a request wasn't sent.
+export function wasSkipped(row: Job['items'][number]) {
+  return (
+    row.status === 'local' &&
+    !row.remote &&
+    !!row.syncHash &&
+    (row.skipped === true ||
+      (!!row.steps?.length &&
+        row.steps[0].status === 'queued' &&
+        row.steps.at(-1)?.status === 'local' &&
+        row.steps.every((s) => s.status === 'queued' || s.status === 'local')))
+  )
+}
+const deniedDuringUpload = (detail: string, previous?: string) =>
+  !!previous?.startsWith('正在上传图片 ') &&
+  (detail.startsWith('X 拒绝访问 (403)') || detail.startsWith('X 拒绝图片上传（403）'))
+
+// Editor-only hint. A submission must still match the actual job and fingerprint.
+export function draftMediaDenied(d: Draft) {
+  return (
+    d.status === 'error' &&
+    !!d.job &&
+    !d.remote &&
+    d.history[0]?.detail === d.message &&
+    deniedDuringUpload(d.message, d.history[1]?.detail)
+  )
+}
+// Older jobs have only the HTTP status and the immediately preceding step.
+// Never mistake a 403 during creation, cover setting or readback for an upload failure.
+export function mediaDenied(row: Job['items'][number]) {
+  return (
+    row.status === 'error' &&
+    !row.remote &&
+    !!row.steps?.length &&
+    row.steps.at(-1)?.status === 'error' &&
+    row.steps.at(-1)!.detail === row.detail &&
+    row.steps.at(-2)?.status === 'queued' &&
+    !row.steps.some((step) => step.status === 'sending') &&
+    deniedDuringUpload(row.detail, row.steps.at(-2)?.detail)
+  )
+}
 export type Conn = IDBPDatabase<Schema>
 export async function openLibrary(name = 'draftlane-1') {
   return openDB<Schema>(name, 1, {
@@ -179,28 +246,54 @@ export class Library {
     ensure(d, '没有找到这份本地稿件')
     return d
   }
+  // Use prior saves as a reminder preference only, never as proof of X permissions.
+  async hasLongPostHistory(account: string) {
+    const headers = await this.db.getAll('headers')
+    for (const h of headers) {
+      if (h.kind !== 'post' || h.weight <= 280 || h.trashed || !isSynced(h.status) || !h.job) continue
+      const j = await this.db.get('jobs', h.job)
+      if (j?.account === account && j.items.some((row) => row.id === h.id && isSynced(row.status)))
+        return true
+    }
+    return false
+  }
   async list(
     p: {
       kind?: string
       q?: string
       status?: string
+      folder?: Folder
+      focusId?: string
       trashed?: boolean
       limit?: number
       offset?: number
     } = {},
   ) {
     const q = (p.q ?? '').toLocaleLowerCase().trim()
-    const found = (await this.db.getAll('headers'))
+    ensure(p.folder == null || p.folder === 'drafts' || p.folder === 'created', '无效的草稿目录')
+    const headers = await this.db.getAll('headers')
+    const counts = { drafts: 0, created: 0 }
+    for (const h of headers) if (!h.trashed) counts[folderOf(h.status)]++
+    const found = headers
       .filter(
         (h) =>
           !!h.trashed === !!p.trashed &&
+          (!p.folder || p.folder === folderOf(h.status)) &&
           (!p.kind || p.kind === h.kind) &&
           (!p.status || p.status === h.status) &&
           (!q || [h.name, h.snippet, ...(h.tags ?? [])].join('\n').toLocaleLowerCase().includes(q)),
       )
       .sort((a, b) => b.updated - a.updated)
     const start = Math.max(0, p.offset ?? 0)
-    return { total: found.length, items: found.slice(start, start + Math.min(p.limit ?? 200, 2000)) }
+    const focus = p.focusId
+      ? headers.find((h) => h.id === p.focusId && !!h.trashed === !!p.trashed)
+      : undefined
+    return {
+      total: found.length,
+      items: found.slice(start, start + Math.min(p.limit ?? 200, 2000)),
+      counts,
+      focus,
+    }
   }
   async load(r: Ref, allowBusy = false) {
     const d = await this.get(r.id)
@@ -338,9 +431,9 @@ export class Library {
     if (includeAssets) return d
     return { ...d, assets: d.assets?.map((a) => ({ path: a.path, encodedSize: a.data.length })) }
   }
-  async check(p: { id?: string; input?: Input; full?: boolean }) {
+  async check(p: { id?: string; input?: Input; full?: boolean }, longPosts = false) {
     const input = p.id ? await this.get(p.id) : normalize(p.input!)
-    const r = analyze(input)
+    const r = analyze(input, longPosts)
     await checkMedia(input, r)
     return p.full ? r : reportInfo(r)
   }

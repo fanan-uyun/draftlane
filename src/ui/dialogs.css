@@ -262,6 +262,11 @@ dialog::backdrop {
   font-size: 13px;
   cursor: pointer;
 }
+.agree.preference {
+  background: var(--low);
+  color: inherit;
+  border: 1px solid var(--line);
+}
 .record {
   align-items: flex-start;
   gap: 18px;
@@ -276,6 +281,17 @@ dialog::backdrop {
   border-top: 0;
   margin-top: 0;
   padding-top: 0;
+}
+.resumeBatch {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.resumeBatch p {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13px;
 }
 .job .jobRow {
   display: block;
@@ -294,6 +310,58 @@ dialog::backdrop {
 }
 .jobRow .link {
   margin-top: 7px;
+}
+.manualResult {
+  margin: 12px 0 0;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 4px 0 0;
+}
+.postRecovery {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+  overflow-wrap: anywhere;
+}
+.postRecovery .btn,
+.postRecovery textarea {
+  margin-top: 10px;
+}
+.postRecovery textarea {
+  display: block;
+  width: 100%;
+  min-height: 100px;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: 6px;
+}
+.manualResult legend {
+  padding: 0 8px 0 0;
+  font-weight: 600;
+}
+.manualResult label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.manualResult input {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+}
+.manualResult small {
+  display: block;
+  margin: 3px 0 0 22px;
+}
+.manualResult .inline {
+  justify-content: flex-end;
+  margin-top: 12px;
+  flex-wrap: wrap;
 }
 .toast {
   position: fixed;
@@ -374,4 +442,84 @@ dialog::backdrop {
   .assetLine .contentImg {
     width: 50px;
   }
+}
+.repairZone {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 5px;
+  padding: 17px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--low);
+  text-align: center;
+}
+.repairZone > svg,
+.repairRow small svg {
+  color: var(--primary);
+}
+.repairZone .btn {
+  margin-top: 6px;
+}
+.repairRow {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.repairRow b {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.repairRow > img,
+.imageStub {
+  width: 52px;
+  height: 46px;
+  object-fit: contain;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--low);
+}
+.imageStub {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.repairRow small svg {
+  vertical-align: -2px;
+}
+.repairRow .link {
+  flex: none;
+}
+.ricoAccess {
+  background: var(--low);
+  border-radius: 10px;
+  padding: 14px;
+  font-size: 14px;
+  margin-top: 12px;
+}
+.repairZone.compact {
+  background: transparent;
+  padding: 10px;
+  margin: 10px 0 14px;
+}
+.ricoAccess:first-of-type {
+  margin-top: 0;
+}
+.ricoAccess p {
+  line-height: 1.65;
+  margin: 6px 0 12px;
+}
+.ricoAccess small {
+  color: var(--good);
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.repairCount {
+  font-size: 12px;
+  color: var(--muted);
 }

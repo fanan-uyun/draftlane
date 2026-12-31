@@ -12,8 +12,23 @@ export type Input = {
   attachments?: string[]
 }
 export type Status =
-  'local' | 'queued' | 'sending' | 'error' | 'uncertain' | 'present' | 'partial' | 'saved' | 'verified'
-export const isSynced = (status: Status) => status === 'verified' || status === 'present'
+  | 'local'
+  | 'queued'
+  | 'sending'
+  | 'error'
+  | 'uncertain'
+  | 'present'
+  | 'confirmed'
+  | 'partial'
+  | 'saved'
+  | 'verified'
+export const isSynced = (status: Status) =>
+  status === 'verified' || status === 'present' || status === 'confirmed'
+export type Folder = 'drafts' | 'created'
+// Classify the current revision. A later local edit needs attention again;
+// any previous X receipt still protects it from being sent twice.
+export const folderOf = (status: Status): Folder =>
+  isSynced(status) || status === 'saved' || status === 'partial' ? 'created' : 'drafts'
 export type Receipt = {
   id: string
   url: string
@@ -47,6 +62,7 @@ export type Block = {
   runs?: Run[]
   line: number
   asset?: string
+  imageName?: string
   tweet?: string
   lang?: string
   cells?: string[][]
@@ -55,6 +71,7 @@ export type Block = {
 type View = { width: number; scroll: { line: number; type: string; required: number }[] }
 export type Layout = { method: 'canvas' | 'estimate'; phone: View; desktop: View }
 export type Report = {
+  postLimit?: number
   layout: Layout
   kind: Kind
   title: string
@@ -135,6 +152,9 @@ export function safePath(path: string): string {
     .replaceAll('\\', '/')
     .replace(/^(?:\.\/)+/, '')
 }
+export const ricoId = (href: string) => /^img:\/\/(img-\d{10,17}-[a-z0-9]{1,16})$/.exec(href)?.[1]
+export const editorImage = (path: string) =>
+  /^(?:img:\/\/|blob:|file:\/\/|attachment:|app:\/\/|content:\/\/)/i.test(path)
 export function localPath(path: string): boolean {
   return (
     !!path &&

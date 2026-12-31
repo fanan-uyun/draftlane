@@ -1,5 +1,8 @@
 import { Declined } from '../core/sync.ts'
 
+// A partial render is different from an explicit sign-out or conflicting identities.
+export class NavigationPending extends Declined {}
+
 // Only inspect X's own navigation. Never infer the author from the URL,
 // article content, a post, profile page title, or a suggested account.
 export function readIdentity() {
@@ -23,7 +26,7 @@ export function readIdentity() {
     '[data-testid="SideNav_AccountSwitcher_Button"],:is(header,nav,[role="navigation"],body) :is(button,[role="button"])[aria-label="Account menu" i],:is(header,nav,[role="navigation"],body) :is(button,[role="button"])[aria-label="账号菜单"],:is(header,nav,[role="navigation"],body) :is(button,[role="button"])[aria-label="帳號選單"]',
   )
   const compose = visible(
-    '[data-testid="SideNav_NewTweet_Button"],[data-testid="AppTabBar_Notifications_Link"],[data-testid="AppTabBar_DirectMessage_Link"]',
+    '[data-testid="SideNav_NewTweet_Button"],[data-testid="AppTabBar_Notifications_Link"],[data-testid="AppTabBar_DirectMessage_Link"],[data-testid="AppTabBar_Bookmarks_Link"]',
   )
   const names = new Set<string>()
   for (const el of profiles) {
@@ -38,6 +41,13 @@ export function readIdentity() {
       names.add(name)
   }
   for (const menu of menus) {
+    // In compact layouts X may leave only the account button's accessible label.
+    // Require an explicit handle in the switcher's own label, never a tooltip or page text.
+    if (menu.dataset.testid === 'SideNav_AccountSwitcher_Button') {
+      const label = menu.getAttribute('aria-label') ?? ''
+      const match = /^(?:Account menu|账号菜单|帳號選單)[,，:：\s]+@([a-z0-9_]{1,15})$/i.exec(label.trim())
+      if (match) names.add(match[1].toLowerCase())
+    }
     // Handle appears on its own line below the display name. Ambiguity stops the operation.
     const lines = [
       ...menu.innerText.split(/\n/),
@@ -50,9 +60,8 @@ export function readIdentity() {
   }
   if (names.size > 1) throw new Declined('页面账号信息不一致。请刷新 X 首页并确认当前账号。')
   const handle = [...names][0]
-  if (!handle)
-    throw new Declined('未找到本人的账号菜单或个人资料入口。请打开 X 首页，等左侧导航加载完成后重新检测。')
+  if (!handle) throw new NavigationPending('X 页面暂未显示账号导航。')
   if (!menus.length && !compose.length)
-    throw new Declined('页面只有个人资料链接，无法确认当前账号。请打开 X 首页并展开左侧导航。')
+    throw new NavigationPending('页面只显示了个人资料链接，还需核对账号菜单。')
   return handle
 }

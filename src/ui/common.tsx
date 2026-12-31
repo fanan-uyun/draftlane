@@ -16,7 +16,6 @@ import {
   isSynced,
   describe,
   type Ref,
-  type Input,
   type Summary,
   asData,
   imageMime,
@@ -37,6 +36,7 @@ export const labels: Record<Status, string> = {
   partial: '待核对',
   uncertain: '待确认',
   present: '同步成功',
+  confirmed: '同步成功',
   saved: '已建稿',
   verified: '同步成功',
 }
@@ -118,12 +118,14 @@ export function Modal({
   title,
   close,
   children,
+  onPaste,
   wide = false,
   footer,
 }: {
   title: string
   close: () => void
   children: ReactNode
+  onPaste?: React.ClipboardEventHandler<HTMLDialogElement>
   wide?: boolean
   footer?: ReactNode
 }) {
@@ -138,6 +140,7 @@ export function Modal({
       aria-label={title}
       className={wide ? 'wide' : ''}
       ref={ref}
+      onPaste={onPaste}
       onCancel={(e) => {
         e.preventDefault()
         close()
@@ -196,20 +199,15 @@ export function CheckList({
 }
 export async function fileAsset(file: File, name = file.name) {
   ensure(file.size <= MAX_IMAGE, '图片超过 5 MiB，请压缩后再导入。')
-  const path = safePath(name)
+  const mime = imageMime(file.name) || file.type
+  ensure(/^image\/(png|jpeg|webp)$/.test(mime), '仅支持 PNG、JPEG、WebP 静态图片。')
+  const path = safePath(imageMime(name) ? name : (name || 'image') + '.' + mime.split('/')[1])
   ensure(localPath(path), '文件名无效。')
-  const data = asData(new Uint8Array(await file.arrayBuffer()), imageMime(file.name))
+  const data = asData(new Uint8Array(await file.arrayBuffer()), mime)
   inspectImage(data)
   const dec = await createImageBitmap(file)
   dec.close()
   return { path, data }
-}
-export function distinctName(d: Input, name: string) {
-  const fixed = name.normalize('NFC').replace(/[\[\]()<>"'\\/:?#%\s]/g, '-')
-  let path = fixed,
-    i = 1
-  while (d.assets?.some((a) => a.path === path)) path = i++ + '-' + fixed
-  return path
 }
 export type SyncSelection = (Summary | Ref)[]
 export const articleSample =

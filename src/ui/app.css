@@ -385,6 +385,39 @@ a:hover,
 .libraryActions > * {
   flex: 1;
 }
+.folders {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 14px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--hover);
+}
+.folders button {
+  height: 33px;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.folders button svg {
+  width: 16px;
+  height: 16px;
+}
+.folders small {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.folders button:hover {
+  color: var(--primary);
+}
+.folders button[aria-pressed='true'] {
+  background: var(--bg);
+  box-shadow: 0 1px 3px #0001;
+  font-weight: 600;
+  color: var(--primary);
+}
 .libraryActions .anchor > .btn,
 .backBtn {
   width: 100%;
@@ -617,6 +650,7 @@ a:hover,
   opacity: 0.72;
 }
 .status.verified,
+.status.confirmed,
 .status.present {
   flex: none;
   gap: 4px;
@@ -854,6 +888,7 @@ a:hover,
 .xChip.online i {
   background: var(--good);
 }
+.xChip.waiting i,
 .xChip.missing i,
 .xChip.failed i {
   background: var(--amber);
@@ -863,6 +898,7 @@ a:hover,
   color: var(--good);
   border-color: transparent;
 }
+.top .btn.xChip.waiting,
 .top .btn.xChip.missing,
 .top .btn.xChip.failed {
   background: var(--warning);
@@ -907,6 +943,23 @@ a:hover,
   color: var(--muted);
   font-size: 12px;
   margin-top: 4px;
+}
+.sessionOption {
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.sessionOption .btn {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.sessionOption small {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.65;
+  color: var(--muted);
 }
 .xChecklist {
   display: flex;
@@ -1045,6 +1098,23 @@ a:hover,
   }
   .app .top .xChip {
     max-width: 155px;
+  }
+  .sessionOption {
+    margin: 14px 0;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  .sessionOption .btn {
+    font-size: 12px;
+    padding: 6px 10px;
+  }
+  .sessionOption small {
+    display: block;
+    margin-top: 6px;
+    line-height: 1.65;
+    color: var(--muted);
   }
   .xChecklist {
     padding: 8px;

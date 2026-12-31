@@ -1,4 +1,5 @@
 import { strToU8, unzipSync, zipSync } from 'fflate'
+import { imageDestination, imageLinks, replaceImages } from './image-links.ts'
 import { frontmatter, analyze } from './analyze.ts'
 import {
   asData,
@@ -23,30 +24,21 @@ const text = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).de
 export function withDataImages(input: Input) {
   if (input.format === 'text' || !input.source.includes('data:image/')) return input
   const assets = [...(input.assets ?? [])]
-  let fence = ''
-  const source = input.source
-    .split('\n')
-    .map((line) => {
-      const start = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]
-      if (start) {
-        if (!fence) fence = start
-        else if (start.startsWith(fence)) fence = ''
-        return line
-      }
-      if (fence || line.includes('`')) return line
-      return line.replace(
-        /(!\[[^\]\n]*\]\(\s*)(data:image\/(png|jpeg|webp);base64,[\w+/]+=*)(?=[\s)])/gi,
-        (_all, lead, data, ext) => {
-          let n = assets.length + 1
-          while (assets.some((a) => a.path === 'embedded-' + n + '.' + ext)) n++
-          const path = 'embedded-' + n + '.' + ext
-          assets.push({ path, data })
-          return lead + path
-        },
-      )
-    })
-    .join('\n')
-  return { ...input, source, assets }
+  const links = imageLinks(input.source)
+  const paths = new Map<string, string>()
+  for (const { href } of links) {
+    const ext = /^data:image\/(png|jpeg|webp);base64,[\w+/]+=*$/i.exec(href)?.[1]
+    if (!ext || paths.has(href)) continue
+    let path = assets.find((a) => a.data === href)?.path
+    if (!path) {
+      let n = assets.length + 1
+      while (assets.some((a) => a.path === 'embedded-' + n + '.' + ext)) n++
+      path = 'embedded-' + n + '.' + ext
+      assets.push({ path, data: href })
+    }
+    paths.set(href, imageDestination(path))
+  }
+  return { ...input, source: replaceImages(input.source, links, paths), assets }
 }
 export function fileInput(path: string, source: string, kind?: Kind): Input {
   const meta = frontmatter(source).meta
@@ -73,7 +65,27 @@ function readAsset(files: FileMap, name: string, rel: string): Asset {
   ensure(bytes && bytes.length <= MAX_IMAGE && imageMime(name), '图片过大或格式不支持 ' + name)
   return { path: rel, data: asData(bytes, imageMime(name)) }
 }
-function unpack(files: FileMap): Input[] {
+// Only accept sibling media explicitly present in this in-memory archive.
+// Paths supplied by a document never escape to the filesystem.
+function attachArchiveImages(d: Input, folder: string, files: FileMap) {
+  if (d.format === 'text' || !d.source.includes('images/')) return
+  const links = imageLinks(d.source, true)
+  const paths = new Map<string, string>()
+  for (const { href } of links) {
+    if (paths.has(href)) continue
+    const shared = href.startsWith('../images/') && folder.endsWith('documents/')
+    if (!shared && !href.startsWith('images/')) continue
+    const relative = safePath(shared ? href.slice(3) : href)
+    if (!localPath(relative) || !imageMime(relative)) continue
+    const key = (shared ? folder.slice(0, -'documents/'.length) : folder) + relative
+    if (!files.has(key)) continue
+    if (shared && (files.has(folder + relative) || d.assets!.some((a) => a.path === relative))) continue
+    if (!d.assets!.some((a) => a.path === relative)) d.assets!.push(readAsset(files, key, relative))
+    paths.set(href, imageDestination(relative))
+  }
+  d.source = replaceImages(d.source, links, paths)
+}
+function unpack(files: FileMap, archive = false): Input[] {
   const index = files.get('draftlane.json')
   if (index) {
     const manifest = JSON.parse(text(index))
@@ -108,6 +120,7 @@ function unpack(files: FileMap): Input[] {
   return sources.map((path) => {
     const d = fileInput(path, text(files.get(path)!))
     const folder = path.slice(0, path.length - base(path).length)
+    if (archive) attachArchiveImages(d, folder, files)
     const r = analyze(d)
     const paths = [...new Set([...r.media, r.cover].filter((p): p is string => !!p && localPath(p)))]
     if (d.kind === 'article' && !frontmatter(d.source).meta.cover) {
@@ -131,6 +144,42 @@ function unpack(files: FileMap): Input[] {
     return d
   })
 }
+function readArchive(bytes: Uint8Array) {
+  ensure(bytes.length <= MAX_TRANSFER, '压缩包不能超过 44 MiB。')
+  const names = new Set<string>()
+  let expanded = 0,
+    count = 0
+  const files = unzipSync(bytes, {
+    filter: (f) => {
+      if (f.name.endsWith('/') || f.name.startsWith('__MACOSX/')) return false
+      ensure(localPath(safePath(f.name)) && localPath(f.name), '不支持跨目录的压缩文件')
+      expanded += f.originalSize
+      ensure(
+        ++count < 512 && expanded <= MAX_TRANSFER && f.originalSize <= MAX_IMAGE + MAX_SOURCE,
+        '压缩文件内的文件过大或过多。',
+      )
+      const name = safePath(f.name)
+      ensure(!names.has(name), '压缩包内有重名文件 ' + name)
+      names.add(name)
+      return importable.test(f.name) || f.name === 'draftlane.json'
+    },
+  })
+  const group = new Map<string, Uint8Array>()
+  for (const [p, bytes] of Object.entries(files)) {
+    const k = safePath(p)
+    ensure(!group.has(k), '压缩包内有重名文件 ' + p)
+    group.set(k, bytes)
+  }
+  return group
+}
+
+// Repair uses only the images. Never import or overwrite a document from the ZIP.
+export function archivePhotos(bytes: Uint8Array) {
+  const files = readArchive(bytes)
+  return [...files.keys()]
+    .filter((name) => imageMime(name))
+    .map((name) => readAsset(files, name, base(name)))
+}
 export function fromFiles(entries: FileMap) {
   const plain: FileMap = new Map(),
     result: Input[] = []
@@ -141,27 +190,8 @@ export function fromFiles(entries: FileMap) {
     const path = safePath(name)
     ensure(localPath(path), '文件名或目录不安全')
     if (/\.zip$/i.test(path)) {
-      let expanded = 0,
-        count = 0
-      const files = unzipSync(bytes, {
-        filter: (f) => {
-          if (f.name.endsWith('/') || f.name.startsWith('__MACOSX/')) return false
-          ensure(localPath(safePath(f.name)) && localPath(f.name), '不支持跨目录的压缩文件')
-          expanded += f.originalSize
-          ensure(
-            ++count < 512 && expanded <= MAX_TRANSFER && f.originalSize <= MAX_IMAGE + MAX_SOURCE,
-            '压缩文件内的文件过大或过多。',
-          )
-          return importable.test(f.name) || f.name === 'draftlane.json'
-        },
-      })
-      const group = new Map<string, Uint8Array>()
-      for (const [p, bytes] of Object.entries(files)) {
-        const k = safePath(p)
-        ensure(!group.has(k), '压缩包内有重名文件 ' + p)
-        group.set(k, bytes)
-      }
-      result.push(...unpack(group))
+      const group = readArchive(bytes)
+      result.push(...unpack(group, true))
     } else if (importable.test(path)) {
       ensure(!plain.has(path), '有同名文件，请改为选择整个文件夹。')
       plain.set(path, bytes)

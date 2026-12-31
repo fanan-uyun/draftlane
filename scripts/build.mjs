@@ -41,7 +41,8 @@ const manifest = {
   action: { default_title: '打开或收起稿屿侧边栏', default_icon: icons },
   icons,
   permissions: ['storage', 'scripting', 'sidePanel', 'nativeMessaging'],
-  optional_host_permissions: ['https://x.com/*', 'https://upload.x.com/*'],
+  optional_permissions: ['cookies'],
+  optional_host_permissions: ['https://x.com/*', 'https://upload.x.com/*', 'https://md.ricoui.com/*'],
   background: { service_worker: 'background.js' },
   side_panel: { default_path: 'index.html?side=1' },
   content_security_policy: {

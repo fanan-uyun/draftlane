@@ -33,11 +33,23 @@ import {
   type Report,
   describe,
   inspectImage,
+  ricoId,
   tweetId,
   webLink,
 } from '../core/model.ts'
+import { canReadRico, ricoPhotos } from '../extension/rico.ts'
+import { RicoConnection } from './repair.tsx'
+import {
+  bindPhotos,
+  distinctName,
+  imageLinks,
+  matchPhotos,
+  replaceImages,
+  uniqueLinks,
+} from '../core/image-links.ts'
+import { capturePaste, loadPhotos, mergePaste } from './paste.ts'
 import { remoteImage } from './remote.ts'
-import { Async, Button, distinctName, fileAsset, formatSize, Modal, kindName } from './common.tsx'
+import { Async, Button, fileAsset, formatSize, Modal, kindName } from './common.tsx'
 import { Picture } from './preview.tsx'
 
 type EditorProps = {
@@ -46,9 +58,10 @@ type EditorProps = {
   change: (value: Partial<Input>) => void
   input: RefObject<HTMLTextAreaElement | null>
   error: (s: string) => void
+  notice: (s: string) => void
   locked: boolean
 }
-export function Editor({ doc, r, change, input, error, locked }: EditorProps) {
+export function Editor({ doc, r, change, input, error, notice, locked }: EditorProps) {
   const [panel, show] = useState<'assets' | 'settings' | 'table' | 'remote' | 'link' | 'embed' | ''>('')
   const [url, link] = useState('')
   const file = useRef<HTMLInputElement>(null),
@@ -102,10 +115,112 @@ export function Editor({ doc, r, change, input, error, locked }: EditorProps) {
     insert('![](<' + path + '>)', '', '', patch, true)
     show('')
   }
+  // File reads can finish after a draft switch, browser focus change or edit.
+  const current = useRef(doc)
+  useLayoutEffect(() => {
+    current.current = doc
+  })
+  const unchanged = (box: HTMLTextAreaElement | null) => {
+    const live = current.current
+    return (
+      box &&
+      box === input.current &&
+      box.isConnected &&
+      !box.readOnly &&
+      live.id === doc.id &&
+      live.source === doc.source &&
+      live.format === doc.format &&
+      live.assets === doc.assets &&
+      live.attachments === doc.attachments
+    )
+  }
+  const pasteSerial = useRef(0)
+  const paste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (locked) return
+    const serial = ++pasteSerial.current
+    const box = event.currentTarget
+    const from = box.selectionStart,
+      to = box.selectionEnd
+    try {
+      const clip = capturePaste(event.clipboardData, md)
+      if (!clip) return
+      event.preventDefault()
+      if (!clip.text && clip.files.length && !clip.photos.length) return pick(clip.files, 'insert')
+      let photos = clip.photos
+      if (clip.files.length) {
+        try {
+          photos = await loadPhotos(clip.files)
+        } catch (e) {
+          if (!clip.text) throw e
+          error('已保留文字。' + describe(e))
+        }
+      }
+      if (serial !== pasteSerial.current || !unchanged(box))
+        throw new Error('稿件已变化，未覆盖原文。请重新粘贴。')
+      const { patch, position, matched } = mergePaste(doc, from, to, clip.text, photos)
+      cursor.current = [position, position]
+      change(patch)
+      const added = patch.assets.length - (doc.assets?.length ?? 0)
+      // Commit the text before looking for the originals. A closed tab,
+      // denied permission or navigation must never lose what was pasted.
+      if (md && clip.text.includes('img://img-')) {
+        const refs = imageLinks(patch.source).filter(
+          (l) => l.start >= from && l.end <= position && ricoId(l.href),
+        )
+        if (refs.length && (await canReadRico())) {
+          const stillCurrent = () =>
+            serial === pasteSerial.current &&
+            box === input.current &&
+            box.isConnected &&
+            !box.readOnly &&
+            box.value === patch.source &&
+            current.current.id === doc.id &&
+            current.current.format === doc.format &&
+            current.current.assets === patch.assets
+          if (!stillCurrent()) return
+          notice('正在从 Rico MD 匹配图片…')
+          try {
+            const resolved = await ricoPhotos(refs, clip.text)
+            if (!stillCurrent()) {
+              if (serial === pasteSerial.current && box.isConnected)
+                notice('正文已改动，请点「补齐图片」核对。')
+              return
+            }
+            const matched = matchPhotos(refs, resolved)
+            const updated = bindPhotos(current.current, refs, matched)
+            if (
+              document.activeElement === box &&
+              box.selectionStart === position &&
+              box.selectionEnd === position
+            ) {
+              const end = position + updated.source.length - patch.source.length
+              cursor.current = [end, end]
+            }
+            change(updated)
+            const remaining = uniqueLinks(refs).length - matched.size
+            notice(
+              '已从 Rico MD 补齐 ' +
+                matched.size +
+                ' 张图片' +
+                (remaining ? '，还有 ' + remaining + ' 张请点「补齐图片」核对。' : ''),
+            )
+          } catch (e) {
+            if (stillCurrent()) notice(describe(e))
+          }
+          return
+        }
+      }
+      if (added) notice('已粘贴图文，新增 ' + added + ' 张本地图片')
+      else if (photos.length && !matched) notice('图片与引用无法匹配，请点「补齐图片」核对。')
+    } catch (e) {
+      event.preventDefault()
+      error(describe(e))
+    }
+  }
   const pick = async (list: File[], goal: 'insert' | 'asset' | 'cover') => {
     if (locked || !list.length) return
     try {
-      const base = doc.source,
+      const target = input.current,
         assets = [...(doc.assets ?? [])],
         added = []
       for (const item of list) {
@@ -114,8 +229,7 @@ export function Editor({ doc, r, change, input, error, locked }: EditorProps) {
         assets.push(a)
         added.push(a)
       }
-      if (input.current && input.current.value !== base)
-        throw new Error('图片读取期间内容已变化，请重新选择。')
+      if (!unchanged(target)) throw new Error('图片读取期间内容已变化，请重新选择。')
       if (goal === 'cover') change({ assets, cover: added[0].path })
       else if (goal === 'asset') change({ assets })
       else if (!md)
@@ -208,21 +322,26 @@ export function Editor({ doc, r, change, input, error, locked }: EditorProps) {
   ]
     .map((row) => '| ' + row.join(' | ') + ' |')
     .join('\n')
-  const external = [
-    ...new Set([...doc.source.matchAll(/!\[[^\]\n]*\]\(\s*<?(https:\/\/[^\s)>]+)/gi)].map((m) => m[1])),
-  ]
+  const external =
+    panel === 'assets' && md
+      ? [
+          ...new Set(
+            imageLinks(doc.source)
+              .map((l) => l.href)
+              .filter((url) => /^https:\/\//i.test(url) && webLink(url)),
+          ),
+        ]
+      : []
   const importRemote = async (url: string, existing = false) => {
     setFetchError('')
     try {
+      const target = input.current
       const image = await remoteImage(url)
-      if (input.current?.value !== doc.source) throw new Error('正文已变化，请重试。')
-      const a = await fileAsset(image)
+      const a = await fileAsset(image, distinctName(doc, image.name))
+      if (!unchanged(target)) throw new Error('正文已变化，请重试。')
       const assets = [...(doc.assets ?? []), a]
       if (existing) {
-        const source = doc.source.replace(
-          /(!\[[^\]\n]*\]\(\s*<?)(https:\/\/[^\s)>]+)/gi,
-          (_, p, x) => p + (x === url ? a.path : x),
-        )
+        const source = replaceImages(doc.source, imageLinks(doc.source), new Map([[url, a.path]]))
         change({ source, assets })
         show('')
       } else useImage(a.path, { assets })
@@ -289,13 +408,7 @@ export function Editor({ doc, r, change, input, error, locked }: EditorProps) {
             tools.find((t) => t.label === shortcut)?.do()
           }
         }}
-        onPaste={(e) => {
-          const images = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'))
-          if (images.length) {
-            e.preventDefault()
-            void pick(images, 'insert')
-          }
-        }}
+        onPaste={paste}
         onDragOver={(e) => {
           if ([...e.dataTransfer.items].some((i) => i.type.startsWith('image/'))) e.preventDefault()
         }}
@@ -467,7 +580,9 @@ export function Editor({ doc, r, change, input, error, locked }: EditorProps) {
           {external.map((url) => (
             <div className="assetLine" key={url}>
               <span className="grow">{url}</span>
-              <Async run={() => importRemote(url, true)}>下载并替换</Async>
+              <Async disabled={locked} run={() => importRemote(url, true)}>
+                下载并替换
+              </Async>
             </div>
           ))}
           {external.length > 0 && (
@@ -646,6 +761,7 @@ function Settings({
           onChange={(e) => set({ ...draft, tags: e.target.value })}
         />
       </label>
+      <RicoConnection />
     </Modal>
   )
 }

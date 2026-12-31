@@ -1,7 +1,17 @@
 import { marked, type Token, type Tokens } from 'marked'
 import twitter from 'twitter-text'
 import { checkLayout, layoutHints } from './layout.ts'
-import { describe, inspectImage, localPath, normalize, safePath, tweetId, webLink } from './model.ts'
+import {
+  describe,
+  editorImage,
+  inspectImage,
+  localPath,
+  normalize,
+  ricoId,
+  safePath,
+  tweetId,
+  webLink,
+} from './model.ts'
 import type { Input, Block, Issue, Report, Run, Style } from './model.ts'
 
 export function frontmatter(source: string) {
@@ -51,35 +61,32 @@ const literal = (text: string) =>
         }) as Record<string, string>
       )[key] ?? _,
   )
-function asPost(blocks: Block[]) {
-  return blocks
-    .map((b, i) => {
-      const text =
-        b.runs
-          ?.map((r) => (r.href && r.text !== r.href ? r.text + ' (' + r.href + ')' : r.text))
-          .join('') ?? b.text
-      const row =
-        b.type === 'image'
-          ? ''
-          : b.type === 'hr'
-            ? '——'
-            : b.type === 'ul'
-              ? '• ' + text
-              : b.type === 'ol'
-                ? String(b.index) + '. ' + text
-                : b.type === 'quote'
-                  ? text.replace(/^/gm, '│ ')
-                  : b.type === 'table'
-                    ? (b.cells?.map((row) => row.join(' · ')).join('\n') ?? text)
-                    : text
-      if (!row) return ''
-      const adjacent = (b.type === 'ul' || b.type === 'ol') && blocks[i - 1]?.type === b.type
-      return (i > 0 ? (adjacent ? '\n' : '\n\n') : '') + row
-    })
-    .join('')
-    .replace(/^\n+/, '')
+// Keep individual parts available for mapping the flattened post back to its source lines.
+export function postParts(blocks: Block[]) {
+  return blocks.map((b, i) => {
+    const text =
+      b.runs?.map((r) => (r.href && r.text !== r.href ? r.text + ' (' + r.href + ')' : r.text)).join('') ??
+      b.text
+    const row =
+      b.type === 'image'
+        ? ''
+        : b.type === 'hr'
+          ? '——'
+          : b.type === 'ul'
+            ? '• ' + text
+            : b.type === 'ol'
+              ? String(b.index) + '. ' + text
+              : b.type === 'quote'
+                ? text.replace(/^/gm, '│ ')
+                : b.type === 'table'
+                  ? (b.cells?.map((row) => row.join(' · ')).join('\n') ?? text)
+                  : text
+    if (!row) return ''
+    const adjacent = (b.type === 'ul' || b.type === 'ol') && blocks[i - 1]?.type === b.type
+    return (i > 0 ? (adjacent ? '\n' : '\n\n') : '') + row
+  })
 }
-export function analyze(raw: Input): Report {
+export function analyze(raw: Input, longPosts = false): Report {
   const d = normalize(raw),
     article = d.kind === 'article',
     isText = d.format === 'text'
@@ -107,6 +114,17 @@ export function analyze(raw: Input): Report {
   const checked = new Map<string, ReturnType<typeof inspectImage>>()
   function match(path: string, line: number, cover = false) {
     const name = safePath(path)
+    if (editorImage(path)) {
+      issue(
+        'editor-image',
+        'error',
+        ricoId(path)
+          ? '图片只有编号。若来自 Rico MD，请保留原文页，等预览图显示后点「补齐图片」。'
+          : '只有原编辑器的图片引用，缺少图片文件。点「补齐图片」粘贴图文、选择原图或含图 ZIP。',
+        line,
+      )
+      return ''
+    }
     if (!localPath(name)) {
       issue('image-source', 'error', '图片需用目录内的相对路径，网络图片请先保存到本地再替换。', line)
       return ''
@@ -147,10 +165,10 @@ export function analyze(raw: Input): Report {
   if (!isText && skip) issue('meta', 'info', '已读取文首元数据，其余元数据不会写入正文。')
   if (d.title && meta.title && d.title !== meta.title)
     issue('title-override', 'warn', '标题栏覆盖了文首元数据中的标题。')
-  function image(path: string, caption: string, line: number) {
+  function image(path: string, caption: string, line: number, alt = '') {
     const asset = match(path, line)
     media.push(asset)
-    add({ type: 'image', text: '', asset, line })
+    add({ type: 'image', text: '', asset, line, imageName: alt || undefined })
     if (caption) {
       issue(
         'caption',
@@ -180,7 +198,15 @@ export function analyze(raw: Input): Report {
   function paragraph(tokens: Token[], type: Block['type'], line: number, index?: number, item?: ListItem) {
     let underline = false
     let runs: Run[] = []
-    function flush() {
+    let blockLine = line
+    function flush(beforeImage = false) {
+      // Marked can put an image on its own line inside a single paragraph.
+      // The separate media block already provides the two line boundaries.
+      if (beforeImage && runs.length) {
+        const last = runs.at(-1)!
+        last.text = last.text.replace(/[ \t]*\n[ \t]*$/, '')
+        if (!last.text) runs.pop()
+      }
       let text = runs.map((r) => r.text).join('')
       if (text.trim()) {
         if (blocks.at(-1)?.type === 'caption' && blocks.at(-1)?.text === text) {
@@ -198,12 +224,12 @@ export function analyze(raw: Input): Report {
           }
           if (text.length > 2400)
             issue('paragraph', 'warn', '有较长的连续段落，请在窄屏预览中检查可读性。', line)
-          add({ type: blockType, text, runs, line, index })
+          add({ type: blockType, text, runs, line: blockLine, index })
         }
       }
       runs = []
     }
-    function walk(tokens: Token[], styles: Style[] = [], href?: string) {
+    function walk(tokens: Token[], styles: Style[] = [], href?: string, tokenLine = line) {
       function push(text: string, code = false) {
         if (text)
           runs.push({
@@ -214,7 +240,9 @@ export function analyze(raw: Input): Report {
             href,
           })
       }
-      for (const t of tokens) {
+      for (const [i, t] of tokens.entries()) {
+        const here = tokenLine
+        tokenLine += t.raw.split('\n').length - 1
         switch (t.type) {
           case 'checkbox':
             // Marked puts the checkbox inside the paragraph in loose lists.
@@ -227,6 +255,7 @@ export function analyze(raw: Input): Report {
               t.tokens ?? [],
               [...styles, t.type === 'strong' ? 'Bold' : t.type === 'em' ? 'Italic' : 'Strikethrough'],
               href,
+              here,
             )
             break
           case 'link': {
@@ -243,21 +272,27 @@ export function analyze(raw: Input): Report {
             stats.link = (stats.link || 0) + 1
             if (t.tokens?.some((sub: Token) => sub.type === 'image')) {
               issue('linked-image', 'warn', '带链接的图片会独立成块，目标网址放在图片之后。', line)
-              walk(t.tokens, styles)
+              walk(t.tokens, styles, undefined, here)
               runs.push({ text: t.href, href: t.href })
             } else if (!article || !t.tokens?.length) pushLink(t as Tokens.Link)
-            else walk(t.tokens, styles, t.href)
+            else walk(t.tokens, styles, t.href, here)
             break
           }
           case 'br':
-            push('\n')
+            if (tokens[i - 1]?.type !== 'image') push('\n')
             break
-          case 'image':
-            if (runs.some((r) => r.text.trim()) || tokens.some((v) => v !== t && v.type !== 'checkbox'))
-              issue('inline-image', 'warn', '行内图片会移到独立区块，请核对前后文。', line)
-            flush()
-            image(t.href, t.title || '', line)
+          case 'image': {
+            const prev = tokens[i - 1],
+              next = tokens[i + 1]
+            const startsLine = !prev || prev.type === 'checkbox' || /\n[ \t]*$/.test(prev.raw)
+            const endsLine = !next || next.type === 'br' || /^[ \t]*\n/.test(next.raw)
+            if (!startsLine || !endsLine)
+              issue('inline-image', 'warn', '行内图片会移到独立区块，请核对前后文。', here)
+            flush(true)
+            image(t.href, t.title || '', here, t.text)
+            blockLine = tokenLine + (next && endsLine ? 1 : 0)
             break
+          }
           case 'codespan':
             issue('inline-code', 'info', '行内代码保留内容，按普通文字显示。', line)
             push(t.text, true)
@@ -278,10 +313,11 @@ export function analyze(raw: Input): Report {
           case 'text':
           case 'escape': {
             if ('tokens' in t && t.tokens) {
-              walk(t.tokens, styles, href)
+              walk(t.tokens, styles, href, here)
               break
             }
-            const text = literal(t.text ?? t.raw)
+            const raw = t.text ?? t.raw
+            const text = literal(tokens[i - 1]?.type === 'image' ? raw.replace(/^[ \t]*\n/, '') : raw)
             if (/!\[[^\[\]]*\]\(|!\[\[[^\]]*$/.test(text))
               issue('malformed-image', 'error', '图片标记不完整，可能会将文件名直接写入正文。', line)
             if (/\*\*\S[^*]*$/.test(text))
@@ -507,18 +543,19 @@ export function analyze(raw: Input): Report {
     } else issue('no-cover', 'warn', '没有封面，保存后请在 X 内检查封面。')
     if (blocks.length > 2000) issue('too-many', 'error', '单篇超过 2000 个区块，请分稿处理。')
   } else {
-    postText = asPost(blocks)
+    postText = postParts(blocks).join('').replace(/^\n+/, '')
     if (title && !postText.startsWith(title)) postText = title + (postText ? '\n\n' + postText : '')
     const parsed = twitter.parseTweet(postText)
     weight = parsed.weightedLength
     if (weight > 25000) issue('over-max', 'error', '帖子加权长度超过 25000，请缩短或转成文章。')
-    else if (weight > 280)
-      issue(
-        'long-post',
-        'warn',
-        '超过普通帖上限 ' + (weight - 280) + ' 个加权字符。网页长帖草稿可能被拒绝，回读前请保留本地稿。',
-      )
-    else if (!parsed.valid && postText.trim())
+    else if (weight > 280) {
+      if (!longPosts)
+        issue(
+          'long-post',
+          'warn',
+          '超过普通帖上限 ' + (weight - 280) + ' 个加权字符。网页长帖草稿可能被拒绝，回读前请保留本地稿。',
+        )
+    } else if (!parsed.valid && postText.trim())
       issue('post-invalid', 'error', 'X 字符检查未通过，请核对异常字符。')
     if (!postText.trim() && !media.length) issue('empty', 'error', '帖子需要文字或图片。')
     if (media.length > 4) issue('post-images', 'error', '帖子最多使用 4 张静态图片。')
@@ -551,6 +588,7 @@ export function analyze(raw: Input): Report {
   const errors = issues.filter((i) => i.severity === 'error').length
   return {
     kind: d.kind,
+    postLimit: longPosts ? 25000 : 280,
     title,
     blocks,
     issues,

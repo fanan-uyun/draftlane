@@ -40,13 +40,7 @@ export function useConnection(update: (v: Context) => void) {
       void check()
         .then((result) => {
           // X renders the signed-in navigation after the document load event.
-          if (
-            !stopped &&
-            !document.hidden &&
-            remaining > 0 &&
-            result.connection?.phase === 'failed' &&
-            /导航|个人资料/.test(result.connection.detail ?? '')
-          ) {
+          if (!stopped && !document.hidden && remaining > 0 && result.connection?.phase === 'waiting') {
             remaining--
             retry = setTimeout(run, 1500)
           }
@@ -96,15 +90,17 @@ export function AccountChip({ state, connection, open }: Props & { open: () => v
   const active = state.account
   const text = active
     ? '@' + active
-    : connection.busy
-      ? '检测中'
-      : phase === 'missing'
-        ? '请打开 X'
-        : phase === 'failed'
-          ? state.connection?.pageHint
-            ? '账号待核对'
-            : '登录待确认'
-          : '未授权'
+    : phase === 'waiting'
+      ? '待核对'
+      : connection.busy
+        ? '检测中'
+        : phase === 'missing'
+          ? '请打开 X'
+          : phase === 'failed'
+            ? state.connection?.pageHint
+              ? '账号待核对'
+              : '登录待确认'
+            : '未授权'
   return (
     <Button
       className={'xChip ' + (active ? 'online' : (phase ?? ''))}
@@ -133,7 +129,17 @@ export function ConnectionCard({ state, connection, resume }: Props & { resume?:
     ready = !!state.account,
     phase = x?.phase
   const permitted = !!phase && phase !== 'permission'
-  const hasTab = ready || phase === 'failed'
+  const waiting = phase === 'waiting'
+  const session = !!state.sessionMode
+  const viewer = x?.via === 'viewer'
+  const fallback = x?.via === 'fallback'
+  async function toggleSession() {
+    if (!session && !(await chrome.permissions.request({ permissions: ['cookies'], origins })))
+      throw Error('未开启会话核验，仍可使用网页导航检测。')
+    await rpc('ui.sessionMode', { enabled: !session })
+    if (session) await chrome.permissions.remove({ permissions: ['cookies'] })
+  }
+  const hasTab = ready || phase === 'failed' || waiting
   const check = async () => {
     if (!permitted && !(await chrome.permissions.request({ origins })))
       throw Error('未授予站点权限。可以继续在本地编辑。')
@@ -141,13 +147,17 @@ export function ConnectionCard({ state, connection, resume }: Props & { resume?:
     if (result.connection?.phase === 'missing') openPage('https://x.com/home')
   }
   const disconnect = async () => {
-    await chrome.permissions.remove({ origins })
+    await chrome.permissions.remove({ origins, permissions: ['cookies'] })
     await rpc('ui.disconnect')
   }
   const copyDiagnostic = async () => {
     const reason = x?.detail ?? ''
     const code = ready
-      ? 'local-account-visible'
+      ? viewer
+        ? 'viewer-confirmed'
+        : fallback
+          ? 'navigation-fallback'
+          : 'local-account-visible'
       : phase !== 'failed'
         ? (phase ?? 'waiting')
         : /不同账号|不一致/.test(reason)
@@ -163,10 +173,11 @@ export function ConnectionCard({ state, connection, resume }: Props & { resume?:
                   : 'tab-unavailable'
     const report = [
       'Draftlane ' + version,
-      'mode=local-navigation',
+      session ? 'mode=browser-session' : 'mode=local-navigation',
       'permission=' + permitted,
-      'tab=' + hasTab,
+      viewer ? 'tab=optional' : 'tab=' + (session && !ready ? 'unknown' : hasTab),
       'identity=' + code,
+      'media=' + (x?.mediaRoute ?? 'unknown'),
       'siteWrite=not-tested-by-check',
     ].join(' · ')
     await navigator.clipboard.writeText(report)
@@ -175,22 +186,35 @@ export function ConnectionCard({ state, connection, resume }: Props & { resume?:
   }
   const status = ready
     ? '已连接 @' + state.account
-    : connection.busy
-      ? '正在核对 X 登录状态'
-      : !permitted
-        ? '连接当前 Chrome 中的 X'
-        : !hasTab
-          ? '等待打开 X 网页'
-          : x?.pageHint
-            ? '网页显示 @' + x.pageHint
-            : '暂时无法确认登录账号'
+    : waiting
+      ? x?.pageHint
+        ? '网页显示 @' + x.pageHint
+        : '等待 X 账号导航恢复'
+      : connection.busy
+        ? '正在核对 X 登录状态'
+        : !permitted
+          ? '连接当前浏览器中的 X'
+          : !hasTab
+            ? '等待打开 X 网页'
+            : x?.pageHint
+              ? '网页显示 @' + x.pageHint
+              : '暂时无法确认登录账号'
   const details = ready
-    ? '已识别 X 导航中的本人账号和网页请求防伪信息。保存时由 Chrome 自动携带登录会话，X 是否接受以保存回执为准。'
+    ? viewer
+      ? x?.mediaRoute === 'page'
+        ? 'X 已确认当前账号。图片上传优先使用同账号的 X 页面，请保留该标签页。'
+        : 'X 已确认当前账号。图片将从扩展后台上传。打开同账号 X 首页后，图片优先通过网页上传。'
+      : fallback
+        ? '会话接口暂不可用，已通过网页导航核对。请保留 X 标签页。'
+        : '已识别 X 导航中的本人账号和网页请求防伪信息。保存时由浏览器 自动携带登录会话，X 是否接受以保存回执为准。'
     : !permitted
       ? '允许访问 x.com 和图片上传站点。若当前窗口没有可用的 X 标签页，将打开 X 供你登录。'
       : !hasTab
-        ? '在同一 Chrome 资料中登录 X，保留标签页。回到这里时会自动检测。'
-        : x?.detail
+        ? '在同一浏览器资料中登录 X，保留标签页。回到这里时会自动检测。'
+        : waiting
+          ? (x?.detail ?? '') +
+            ' 导航恢复后会自动核对。如正在编辑或浏览草稿箱，可另开 X 首页并保留该标签页。'
+          : x?.detail
   return (
     <section className="xCard">
       <div className={'xSummary ' + (ready ? 'ok' : '')} role="status">
@@ -200,15 +224,17 @@ export function ConnectionCard({ state, connection, resume }: Props & { resume?:
           <small>
             {ready && x
               ? '上次核对 ' + new Date(x.checked).toLocaleTimeString('zh-CN') + ' · 仅存草稿'
-              : x?.pageHint
-                ? '仅识别到页面信息，保存已暂停'
-                : '使用本机网页登录状态'}
+              : waiting && x?.previous
+                ? '上次核对 @' + x.previous + ' · 已暂停写入'
+                : x?.pageHint
+                  ? '仅识别到页面信息，保存已暂停'
+                  : '使用本机网页登录状态'}
           </small>
         </div>
       </div>
       <div className="xChecklist">
-        {['站点授权', 'X 标签页', '账号核对'].map((label, i) => {
-          const ok = [permitted, hasTab, ready][i]
+        {['站点授权', session && !fallback ? 'Cookie 授权' : 'X 标签页', '账号核对'].map((label, i) => {
+          const ok = [permitted, session || hasTab, ready][i]
           const error = i === 2 && phase === 'failed'
           return (
             <span key={label} className={ok ? 'pass' : error ? 'warn' : ''}>
@@ -236,6 +262,15 @@ export function ConnectionCard({ state, connection, resume }: Props & { resume?:
             {!permitted ? '授权并检测' : connection.busy ? '检测中…' : '重新检测'}
           </Async>
         )}
+        {(waiting || (viewer && x?.mediaRoute === 'background')) && (
+          <Async
+            run={async () => {
+              await chrome.tabs.create({ url: 'https://x.com/home', active: false })
+            }}
+          >
+            后台打开 X 首页 <ExternalLink />
+          </Async>
+        )}
         {phase === 'failed' && (
           <Button onClick={() => openPage('https://x.com/home')}>
             打开 X 首页 <ExternalLink />
@@ -247,12 +282,42 @@ export function ConnectionCard({ state, connection, resume }: Props & { resume?:
           </Async>
         )}
       </div>
+      <div className="sessionOption">
+        <div className="inline">
+          <b>浏览器会话核验</b>
+          <span className="grow" />
+          <Async className={session ? 'quiet' : ''} run={toggleSession}>
+            {session ? '关闭会话核验' : '开启会话核验'}
+          </Async>
+        </div>
+        <small>
+          {session
+            ? '已开启 · 会话变化时重新核验。关闭后恢复网页检测并移除 Cookie 权限。'
+            : '可选。允许读取 X 的账号标记和防伪信息，向 X 只读核验账号，无需常开首页。'}
+        </small>
+      </div>
+      {state.account && (
+        <label className="agree preference">
+          <input
+            type="checkbox"
+            checked={!!state.longPosts}
+            onChange={(e) => {
+              void rpc('ui.longPosts', { account: state.account, enabled: e.target.checked }).catch((err) =>
+                window.dispatchEvent(new CustomEvent('draftlane-error', { detail: err.message })),
+              )
+            }}
+          />
+          @{state.account} 使用长帖，关闭 280 字符提醒
+        </label>
+      )}
       <div className="hint">
         <ShieldCheck />
-        检测仅在本机进行，不会创建草稿。请保留 X 首页。登录 Cookie 不会交给 Agent。
+        检测不会创建草稿。登录凭据由浏览器 携带，不会交给 Agent。
       </div>
       <div className="inline diagnostic">
-        <small>稿屿 {version} · 本机检测</small>
+        <small>
+          稿屿 {version} · {viewer ? '会话核验' : fallback ? '网页回退' : session ? '会话检测' : '本机检测'}
+        </small>
         <span className="grow" />
         <button
           className="link"
