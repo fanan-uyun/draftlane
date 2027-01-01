@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 export const guides = [
   'README.md',
-  'README.en.md',
+  'README.zh-CN.md',
   'LICENSE',
   'SECURITY.md',
   'CONTRIBUTING.md',

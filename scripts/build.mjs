@@ -8,8 +8,9 @@ import {
   readdirSync,
   existsSync,
 } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
+import { guides } from './public.mjs'
 
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 const pkg = readJson('package.json'),
@@ -53,7 +54,11 @@ const manifest = {
 writeFileSync(ext + '/manifest.json', JSON.stringify(manifest, null, 2) + '\n')
 copyFileSync('src/ui/index.html', ext + '/index.html')
 copyFileSync('assets/start.html', 'build/开始使用.html')
-copyFileSync('LICENSE', 'build/LICENSE')
+for (const path of guides) {
+  const target = resolve('build', path)
+  mkdirSync(dirname(target), { recursive: true })
+  copyFileSync(path, target)
+}
 const base = {
   bundle: true,
   minify: true,
